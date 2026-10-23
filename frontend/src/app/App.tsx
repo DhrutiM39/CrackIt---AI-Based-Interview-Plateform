@@ -1888,7 +1888,6 @@ function DomainPrepPage() {
   const [roadmapDomainId, setRoadmapDomainId] = useState<string | null>(null);
   const [domainPromptId, setDomainPromptId] = useState<string | null>(null);
   const [exploreSaving, setExploreSaving] = useState(false);
-  const [exploreError, setExploreError] = useState("");
 
   useEffect(() => {
     domainsApi.getAll().then(res => {
@@ -1940,17 +1939,20 @@ function DomainPrepPage() {
   const handleExploreDomain = async () => {
     if (!promptDomain || exploreSaving) return;
     setExploreSaving(true);
-    setExploreError("");
+    const domainId = promptDomain.id;
+    setRoadmapDomainId(domainId);
+    setDomainPromptId(null);
     try {
-      const result = await domainsApi.markExplored(promptDomain.id);
+      const result = await domainsApi.markExplored(domainId);
       const progress = Number(result?.progress) || 5;
       setDomainsList(previous => previous.map(domain =>
-        domain.id === promptDomain.id ? { ...domain, progress } : domain
+        domain.id === domainId ? { ...domain, progress } : domain
       ));
-      setRoadmapDomainId(promptDomain.id);
-      setDomainPromptId(null);
-    } catch {
-      setExploreError("Could not save your domain progress. Please try again.");
+    } catch (error) {
+      // Opening the roadmap should not depend on whether progress can be saved.
+      // The roadmap content is available locally, so let the user continue and
+      // keep the persistence failure available for debugging.
+      console.error("Could not save explored domain progress:", error);
     } finally {
       setExploreSaving(false);
     }
@@ -1971,9 +1973,8 @@ function DomainPrepPage() {
             <p className="text-sm mb-6" style={{ color: C.muted }}>
               Explore this domain to see the skills and preparation topics in its roadmap.
             </p>
-            {exploreError && <p className="text-xs mb-4" style={{ color: C.red }}>{exploreError}</p>}
             <div className="flex gap-3">
-              <button onClick={() => { setDomainPromptId(null); setExploreError(""); }}
+              <button onClick={() => setDomainPromptId(null)}
                 disabled={exploreSaving}
                 className="flex-1 py-2.5 rounded-xl text-sm font-semibold"
                 style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.muted }}>
