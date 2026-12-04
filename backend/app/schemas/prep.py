@@ -100,3 +100,12 @@ class GeneratedQuestion(BaseModel):
 
 class GeneratedQuestionList(BaseModel):
     questions: List[GeneratedQuestion]
+    fallback_used: bool = False
+
+
+class BookmarkResponse(BaseModel):
+    question_id: int
+    bookmarked: bool = True
+    question: Optional[str] = None
+    difficulty: Optional[str] = None
+    topic_id: Optional[int] = None

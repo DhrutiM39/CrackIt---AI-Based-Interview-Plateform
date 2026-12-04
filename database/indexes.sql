@@ -48,3 +48,28 @@ WHERE is_active = TRUE;
 
 CREATE INDEX IF NOT EXISTS idx_linkedin_analysis_profile_data_gin 
 ON public.linkedin_analysis USING gin (profile_data);
+
+CREATE INDEX IF NOT EXISTS idx_resume_analysis_user_uploaded_desc
+ON public.resume_analysis(user_id, uploaded_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_linkedin_analysis_user_analyzed_desc
+ON public.linkedin_analysis(user_id, analyzed_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_projects_user_created_desc
+ON public.projects(user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user_created_desc
+ON public.notifications(user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_roadmaps_user_created_desc
+ON public.roadmaps(user_id, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_roadmap_per_user
+ON public.roadmaps(user_id)
+WHERE status = 'active';
+
+CREATE INDEX IF NOT EXISTS idx_security_audit_logs_user_created
+ON public.security_audit_logs(user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_security_audit_logs_action_created
+ON public.security_audit_logs(action, created_at DESC);

@@ -1,5 +1,6 @@
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -108,7 +109,7 @@ def client_with_session(status="in_progress", user_id="user-a"):
                     "interview_type": "Technical",
                     "difficulty": "Medium",
                     "target_role": "Backend Developer",
-                    "started_at": "2026-09-23T10:00:00+00:00",
+                    "started_at": datetime.now(timezone.utc).isoformat(),
                 }
             ],
             "interview_questions": [{"id": 11, "session_id": 1, "sequence_no": 1, "question_text": "What is an index?"}],

@@ -2,18 +2,30 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List
 import logging
 
-from app.core.security import get_current_user
+from app.core.pagination import PaginationParams, get_pagination, paginate_items
+from app.core.rate_limit import AI_REQUESTS_PER_MINUTE, rate_limit
+from app.core.security import get_current_user, require_verified_user
 from app.database.supabase import supabase
+from app.services.ai_logging import log_ai_call
+from app.services.quota_service import enforce_quiz_topic_daily_quota
 from app.schemas.prep import (
-    SubjectResponse, SubjectDetailResponse, QuestionResponse, 
-    SubmitAnswerRequest, SubmitAnswerResponse, SubjectProgress
+    BookmarkResponse,
+    QuestionResponse,
+    SubjectDetailResponse,
+    SubjectProgress,
+    SubjectResponse,
+    SubmitAnswerRequest,
+    SubmitAnswerResponse,
 )
 
 router = APIRouter(prefix="/subjects", tags=["Subjects"])
 logger = logging.getLogger(__name__)
 
 @router.get("", response_model=List[SubjectResponse])
-async def get_subjects(current_user: dict = Depends(get_current_user)):
+async def get_subjects(
+    pagination: PaginationParams = Depends(get_pagination),
+    current_user: dict = Depends(get_current_user),
+):
     try:
         user_id = current_user["sub"]
         
@@ -45,10 +57,98 @@ async def get_subjects(current_user: dict = Depends(get_current_user)):
                 streak=p.get("streak", 0)
             ))
             
-        return result
+        return paginate_items(result, pagination.limit, pagination.offset)
     except Exception as e:
         logger.error(f"Error fetching subjects: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.get("/bookmarks", response_model=List[BookmarkResponse])
+async def list_subject_bookmarks(
+    pagination: PaginationParams = Depends(get_pagination),
+    current_user: dict = Depends(get_current_user),
+):
+    """List paginated bookmarked subject questions for the current user."""
+    user_id = current_user["sub"]
+    rows = (
+        supabase.table("ai_logs")
+        .select("prompt, created_at")
+        .eq("user_id", user_id)
+        .eq("feature_name", "subject_bookmark")
+        .order("created_at", desc=True)
+        .execute()
+        .data
+        or []
+    )
+    q_ids: list[int] = []
+    for row in rows:
+        raw = str(row.get("prompt") or "")
+        if raw.startswith("question_id:"):
+            try:
+                qid = int(raw.split(":", 1)[1])
+                if qid not in q_ids:
+                    q_ids.append(qid)
+            except ValueError:
+                pass
+    if not q_ids:
+        return []
+    questions = supabase.table("questions").select("id, question, difficulty, topic_id").in_("id", q_ids).execute().data or []
+    q_map = {q["id"]: q for q in questions}
+    bookmarks = [
+        BookmarkResponse(
+            question_id=qid,
+            bookmarked=True,
+            question=q_map.get(qid, {}).get("question"),
+            difficulty=q_map.get(qid, {}).get("difficulty"),
+            topic_id=q_map.get(qid, {}).get("topic_id"),
+        )
+        for qid in q_ids
+        if qid in q_map
+    ]
+    return paginate_items(bookmarks, pagination.limit, pagination.offset)
+
+
+@router.post("/questions/{question_id}/bookmark", response_model=BookmarkResponse)
+async def add_subject_bookmark(question_id: int, current_user: dict = Depends(get_current_user)):
+    """Bookmark a subject question."""
+    user_id = current_user["sub"]
+    q_res = supabase.table("questions").select("id, question, difficulty, topic_id").eq("id", question_id).execute()
+    if not q_res.data:
+        raise HTTPException(status_code=404, detail="Question not found")
+    marker = f"question_id:{question_id}"
+    existing = (
+        supabase.table("ai_logs")
+        .select("id")
+        .eq("user_id", user_id)
+        .eq("feature_name", "subject_bookmark")
+        .eq("prompt", marker)
+        .execute()
+    )
+    if not existing.data:
+        ins = supabase.table("ai_logs").insert({
+            "user_id": user_id,
+            "feature_name": "subject_bookmark",
+            "prompt": marker,
+            "model_name": "bookmark",
+        }).execute()
+        if not ins.data:
+            raise HTTPException(status_code=500, detail="Failed to save bookmark.")
+    q = q_res.data[0]
+    return BookmarkResponse(
+        question_id=question_id,
+        bookmarked=True,
+        question=q.get("question"),
+        difficulty=q.get("difficulty"),
+        topic_id=q.get("topic_id"),
+    )
+
+
+@router.delete("/questions/{question_id}/bookmark")
+async def remove_subject_bookmark(question_id: int, current_user: dict = Depends(get_current_user)):
+    """Remove a subject question bookmark."""
+    user_id = current_user["sub"]
+    supabase.table("ai_logs").delete().eq("user_id", user_id).eq("feature_name", "subject_bookmark").eq("prompt", f"question_id:{question_id}").execute()
+    return {"question_id": question_id, "bookmarked": False}
 
 
 @router.get("/{subject_id}", response_model=SubjectDetailResponse)
@@ -115,7 +215,11 @@ async def get_subject_detail(subject_id: int, current_user: dict = Depends(get_c
 
 
 @router.get("/{subject_id}/questions", response_model=List[QuestionResponse])
-async def get_subject_questions(subject_id: int, current_user: dict = Depends(get_current_user)):
+async def get_subject_questions(
+    subject_id: int,
+    pagination: PaginationParams = Depends(get_pagination),
+    current_user: dict = Depends(get_current_user),
+):
     try:
         user_id = current_user["sub"]
         
@@ -154,14 +258,22 @@ async def get_subject_questions(subject_id: int, current_user: dict = Depends(ge
                 score=p.get("score")
             ))
             
-        return result
+        return paginate_items(result, pagination.limit, pagination.offset)
     except Exception as e:
         logger.error(f"Error fetching questions: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/questions/{question_id}/answer", response_model=SubmitAnswerResponse)
-async def submit_question_answer(question_id: int, payload: SubmitAnswerRequest, current_user: dict = Depends(get_current_user)):
+@router.post(
+    "/questions/{question_id}/answer",
+    response_model=SubmitAnswerResponse,
+    dependencies=[Depends(rate_limit(AI_REQUESTS_PER_MINUTE, 60, scope="ai_subject_quiz"))],
+)
+async def submit_question_answer(
+    question_id: int,
+    payload: SubmitAnswerRequest,
+    current_user: dict = Depends(require_verified_user),
+):
     try:
         user_id = current_user["sub"]
         
@@ -169,6 +281,14 @@ async def submit_question_answer(question_id: int, payload: SubmitAnswerRequest,
         q_res = supabase.table("questions").select("*").eq("id", question_id).execute()
         if not q_res.data:
             raise HTTPException(status_code=404, detail="Question not found")
+
+        topic_id = q_res.data[0]["topic_id"]
+        quota_feature = enforce_quiz_topic_daily_quota(
+            user_id=user_id,
+            topic_scope="subject",
+            topic_id=topic_id,
+            role=current_user.get("role"),
+        )
         
         # In a real scenario, we might use AI to evaluate the answer. 
         # Use Gemini AI to evaluate the answer
@@ -179,11 +299,12 @@ async def submit_question_answer(question_id: int, payload: SubmitAnswerRequest,
                 answer=payload.answer,
                 difficulty=q_res.data[0].get("difficulty", "Medium")
             )
-            score = eval_res.score
+            score = getattr(eval_res, "overall_score", getattr(eval_res, "score", 0))
             is_correct = score >= 60
-            feedback = eval_res.feedback
-            if eval_res.suggestions:
-                feedback += " Suggestions: " + "; ".join(eval_res.suggestions)
+            feedback = getattr(eval_res, "feedback_summary", getattr(eval_res, "feedback", ""))
+            suggestions = getattr(eval_res, "improvement_suggestions", getattr(eval_res, "suggestions", []))
+            if suggestions:
+                feedback += " Suggestions: " + "; ".join(suggestions)
         except HTTPException:
             raise
         except Exception as e:
@@ -206,6 +327,8 @@ async def submit_question_answer(question_id: int, payload: SubmitAnswerRequest,
         else:
             supabase.table("user_question_progress").insert(progress_data).execute()
 
+        log_ai_call(user_id=user_id, feature_name=quota_feature)
+
         topic = supabase.table("topics").select("subject_id").eq("id", q_res.data[0]["topic_id"]).single().execute().data
         subject_id = topic["subject_id"]
         subject_topic_ids = [row["id"] for row in supabase.table("topics").select("id").eq("subject_id", subject_id).execute().data or []]
@@ -225,7 +348,8 @@ async def submit_question_answer(question_id: int, payload: SubmitAnswerRequest,
         return SubmitAnswerResponse(
             is_correct=is_correct,
             score=score,
-            feedback="Great job!" if is_correct else "Your answer needs more detail."
+            feedback=feedback,
+            correct_answer=q_res.data[0].get("answer"),
         )
     except HTTPException:
         raise

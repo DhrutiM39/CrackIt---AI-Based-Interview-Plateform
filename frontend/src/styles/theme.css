@@ -1,44 +1,65 @@
 @custom-variant dark (&:is(.dark *));
 
-:root {
+:root,
+:root.light,
+.light {
   --font-size: 16px;
-  --background: #0d1724;
-  --foreground: #edf2f4;
-  --card: #132131;
-  --card-foreground: #edf2f4;
-  --popover: #152638;
-  --popover-foreground: #edf2f4;
-  --primary: #5f8b89;
+  --background: #f5f7fa;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #285e5b;
   --primary-foreground: #ffffff;
-  --secondary: #26394d;
-  --secondary-foreground: #edf2f4;
-  --muted: #1a2b3d;
-  --muted-foreground: #9eacba;
-  --accent: #5f8b89;
+  --secondary: #e8eef4;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #475569;
+  --accent: #285e5b;
   --accent-foreground: #ffffff;
-  --destructive: #c96b68;
+  --destructive: #b42318;
   --destructive-foreground: #ffffff;
-  --border: #2a3d52;
-  --input: #172a3c;
-  --input-background: #172a3c;
-  --switch-background: #31465a;
+  --border: #cbd5e1;
+  --input: #ffffff;
+  --input-background: #f8fafc;
+  --switch-background: #cbd5e1;
   --font-weight-medium: 500;
   --font-weight-normal: 400;
-  --ring: #5f8b89;
-  --chart-1: #5f8b89;
-  --chart-2: #7e9bb5;
-  --chart-3: #9baf9c;
-  --chart-4: #c6a574;
-  --chart-5: #9d8791;
+  --ring: #285e5b;
+  --chart-1: #285e5b;
+  --chart-2: #2b5b84;
+  --chart-3: #2f6f4e;
+  --chart-4: #8a5a14;
+  --chart-5: #7d4565;
   --radius: 0.75rem;
-  --sidebar: #101d2b;
-  --sidebar-foreground: #edf2f4;
-  --sidebar-primary: #5f8b89;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #0f172a;
+  --sidebar-primary: #285e5b;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #1b3043;
-  --sidebar-accent-foreground: #edf2f4;
-  --sidebar-border: #2a3d52;
-  --sidebar-ring: #5f8b89;
+  --sidebar-accent: #e8eef4;
+  --sidebar-accent-foreground: #0f172a;
+  --sidebar-border: #cbd5e1;
+  --sidebar-ring: #285e5b;
+
+  /* App semantic tokens (Light mode — >= 4.5:1 contrast) */
+  --crackit-bg: #f5f7fa;
+  --crackit-card: #ffffff;
+  --crackit-surface: #f1f5f9;
+  --crackit-border: #cbd5e1;
+  --crackit-text: #0f172a;
+  --crackit-muted: #475569;
+  --crackit-purple: #285e5b;
+  --crackit-cyan: #1d4e78;
+  --crackit-green: #1f6b43;
+  --crackit-amber: #8a5300;
+  --crackit-red: #b42318;
+  --crackit-pink: #7d3e62;
+  --crackit-indigo: #305582;
+  --crackit-blue: #1e4b85;
+  --crackit-teal: #1d645d;
+  --crackit-grad: linear-gradient(135deg, #214e6b 0%, #285e5b 100%);
+  --crackit-grad-subtle: linear-gradient(135deg, rgba(40,94,91,.10) 0%, rgba(33,78,107,.10) 100%);
   font-family: 'Manrope', sans-serif;
 }
 
@@ -49,34 +70,55 @@
   --card-foreground: #edf2f4;
   --popover: #152638;
   --popover-foreground: #edf2f4;
-  --primary: #5f8b89;
-  --primary-foreground: #ffffff;
+  --primary: #7bb5b2;
+  --primary-foreground: #09131d;
   --secondary: #26394d;
   --secondary-foreground: #edf2f4;
   --muted: #1a2b3d;
-  --muted-foreground: #9eacba;
-  --accent: #5f8b89;
-  --accent-foreground: #ffffff;
-  --destructive: #c96b68;
-  --destructive-foreground: #ffffff;
+  --muted-foreground: #b2bfcb;
+  --accent: #7bb5b2;
+  --accent-foreground: #09131d;
+  --destructive: #ef8a87;
+  --destructive-foreground: #09131d;
   --border: #2a3d52;
   --input: #172a3c;
-  --ring: #5f8b89;
+  --input-background: #172a3c;
+  --switch-background: #31465a;
   --font-weight-medium: 500;
   --font-weight-normal: 400;
-  --chart-1: #5f8b89;
-  --chart-2: #7e9bb5;
-  --chart-3: #9baf9c;
-  --chart-4: #c6a574;
-  --chart-5: #9d8791;
+  --ring: #7bb5b2;
+  --chart-1: #7bb5b2;
+  --chart-2: #93b8d8;
+  --chart-3: #a6c4a7;
+  --chart-4: #d8ba8a;
+  --chart-5: #bfa7b2;
   --sidebar: #101d2b;
   --sidebar-foreground: #edf2f4;
-  --sidebar-primary: #5f8b89;
-  --sidebar-primary-foreground: #ffffff;
+  --sidebar-primary: #7bb5b2;
+  --sidebar-primary-foreground: #09131d;
   --sidebar-accent: #1b3043;
   --sidebar-accent-foreground: #edf2f4;
   --sidebar-border: #2a3d52;
-  --sidebar-ring: #5f8b89;
+  --sidebar-ring: #7bb5b2;
+
+  /* App semantic tokens (Dark mode — >= 4.5:1 contrast on card #132131 and surface #1A2B3D) */
+  --crackit-bg: #0d1724;
+  --crackit-card: #132131;
+  --crackit-surface: #1a2b3d;
+  --crackit-border: #2a3d52;
+  --crackit-text: #edf2f4;
+  --crackit-muted: #b2bfcb;
+  --crackit-purple: #7bb5b2;
+  --crackit-cyan: #93b8d8;
+  --crackit-green: #a6c4a7;
+  --crackit-amber: #d8ba8a;
+  --crackit-red: #ef8a87;
+  --crackit-pink: #c7a9b6;
+  --crackit-indigo: #9bb8d6;
+  --crackit-blue: #96b4d9;
+  --crackit-teal: #7dbdb6;
+  --crackit-grad: linear-gradient(135deg, #2c5570 0%, #386f6a 100%);
+  --crackit-grad-subtle: linear-gradient(135deg, rgba(123,181,178,.15) 0%, rgba(44,85,112,.16) 100%);
 }
 
 @theme inline {

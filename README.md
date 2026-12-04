@@ -72,9 +72,11 @@ FastAPI backend
 |   |-- requirements.txt
 |   `-- .env.example
 |-- database/
+|   |-- README.md         # Canonical database setup order
 |   |-- schema.sql        # Database schema
-|   |-- indexes.sql       # Database indexes
+|   |-- migrations/       # Incremental schema and storage migrations
 |   |-- rls.sql           # Row-Level Security policies
+|   |-- indexes.sql       # Database indexes
 |   `-- seed.sql          # Development seed data
 |-- frontend/
 |   |-- src/app/          # Application shell and pages
@@ -88,7 +90,7 @@ FastAPI backend
 ## Prerequisites
 
 - Python 3.11 or later
-- Node.js 18 or later
+- Node.js 22.12 or later (`engines.node >=22.12.0`)
 - npm
 - A Supabase project with its URL and API keys
 - A Google Gemini API key for AI-powered features
@@ -130,14 +132,15 @@ The API client also retries the local backend through `127.0.0.1` when the defau
 
 ## Database Setup
 
-Run the SQL files in the Supabase SQL editor in this order:
+Run the SQL files in the Supabase SQL editor in this single documented order (see [database/README.md](database/README.md)):
 
 1. `database/schema.sql`
-2. `database/indexes.sql`
+2. `database/migrations/*.sql` (in filename order)
 3. `database/rls.sql`
-4. `database/seed.sql` for development data only
+4. `database/indexes.sql`
+5. `database/seed.sql` (for subjects, topics, domains, and practice questions)
 
-For an existing database, apply migrations from `database/migrations/` after the base schema. The interview lifecycle migration adds duplicate-answer protection, question sequence protection, score validation, and interview query indexes.
+All migration and seed scripts are idempotent and preserve existing user data.
 
 The subject-wise NPTEL ingestion pipeline uses the existing `subjects`, `topics`, and `questions` columns from `database/schema.sql`; no additional question columns are required. A topic must belong to a valid subject because `topics.subject_id` is a required foreign key.
 

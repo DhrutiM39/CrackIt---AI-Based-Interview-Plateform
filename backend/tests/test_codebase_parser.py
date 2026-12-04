@@ -12,7 +12,11 @@ from app.utils import codebase_parser
 @pytest.fixture
 def client():
     previous_override = app.dependency_overrides.get(get_current_user)
-    app.dependency_overrides[get_current_user] = lambda: {"sub": "test-user"}
+    app.dependency_overrides[get_current_user] = lambda: {
+        "sub": "test-user",
+        "role": "user",
+        "is_verified": True,
+    }
     try:
         yield TestClient(app)
     finally:
@@ -79,7 +83,7 @@ def test_codebase_route_returns_actionable_error_for_invalid_github_url(client):
         "/projects/analyze-codebase",
         data={
             "project_name": "Example project",
-            "description": "A sample project",
+            "description": "A sample full-stack project with REST APIs, database persistence, and automated testing.",
             "github_url": "https://example.com/owner/repo",
         },
     )
@@ -88,14 +92,27 @@ def test_codebase_route_returns_actionable_error_for_invalid_github_url(client):
     assert response.json()["detail"] == "Enter a valid GitHub repository URL."
 
 
-def test_codebase_route_returns_actionable_error_for_invalid_zip(client):
+def test_codebase_route_returns_415_for_non_zip_magic_bytes(client):
     response = client.post(
         "/projects/analyze-codebase",
         data={
             "project_name": "Example project",
-            "description": "A sample project",
+            "description": "A sample full-stack project with REST APIs, database persistence, and automated testing.",
         },
         files={"file": ("project.zip", b"not a zip archive", "application/zip")},
+    )
+
+    assert response.status_code == 415
+
+
+def test_codebase_route_returns_actionable_error_for_corrupt_zip_with_pk_header(client):
+    response = client.post(
+        "/projects/analyze-codebase",
+        data={
+            "project_name": "Example project",
+            "description": "A sample full-stack project with REST APIs, database persistence, and automated testing.",
+        },
+        files={"file": ("project.zip", b"PK\x03\x04corrupt", "application/zip")},
     )
 
     assert response.status_code == 400

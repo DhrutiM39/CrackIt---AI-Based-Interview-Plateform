@@ -69,37 +69,63 @@ function ChartContainer({
   );
 }
 
-const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
+const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const SAFE_COLOR_PATTERN =
+  /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*[\d.%\s,/+-]+\s*\)|var\(--[a-zA-Z0-9_-]+\)|[a-zA-Z]{1,32})$/;
+
+function sanitizeChartIdentifier(value: string): string {
+  const cleaned = value.replace(/[^a-zA-Z0-9_-]/g, "");
+  return cleaned && SAFE_ID_PATTERN.test(cleaned) ? cleaned : "chart";
+}
+
+function sanitizeChartColor(value: string | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed || !SAFE_COLOR_PATTERN.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function buildSafeChartCss(id: string, config: ChartConfig): string {
+  const safeId = sanitizeChartIdentifier(id);
   const colorConfig = Object.entries(config).filter(
-    ([, config]) => config.theme || config.color,
+    ([key, itemConfig]) => SAFE_ID_PATTERN.test(key) && (itemConfig.theme || itemConfig.color),
   );
 
   if (!colorConfig.length) {
+    return "";
+  }
+
+  return Object.entries(THEMES)
+    .map(([theme, prefix]) => {
+      const declarations = colorConfig
+        .map(([key, itemConfig]) => {
+          const rawColor =
+            itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ||
+            itemConfig.color;
+          const safeColor = sanitizeChartColor(rawColor);
+          return safeColor ? `  --color-${key}: ${safeColor};` : null;
+        })
+        .filter(Boolean)
+        .join("\n");
+
+      return declarations
+        ? `${prefix ? `${prefix} ` : ""}[data-chart="${safeId}"] {\n${declarations}\n}`
+        : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
+  const css = buildSafeChartCss(id, config);
+
+  if (!css) {
     return null;
   }
 
-  return (
-    <style
-      dangerouslySetInnerHTML={{
-        __html: Object.entries(THEMES)
-          .map(
-            ([theme, prefix]) => `
-${prefix} [data-chart=${id}] {
-${colorConfig
-  .map(([key, itemConfig]) => {
-    const color =
-      itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ||
-      itemConfig.color;
-    return color ? `  --color-${key}: ${color};` : null;
-  })
-  .join("\n")}
-}
-`,
-          )
-          .join("\n"),
-      }}
-    />
-  );
+  return <style>{css}</style>;
 };
 
 const ChartTooltip = RechartsPrimitive.Tooltip;

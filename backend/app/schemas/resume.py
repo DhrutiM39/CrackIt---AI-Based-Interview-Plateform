@@ -30,7 +30,8 @@ class ResumeAnalysisDetail(BaseModel):
     detected_skills: List[Dict[str, Any]] = Field(default_factory=list)
     missing_keywords: List[str] = Field(default_factory=list)
     found_keywords: List[str] = Field(default_factory=list)
-    priority_action_plan: List[Dict[str, Any]] = Field(default_factory=list)
+    priority_action_plan: List[PriorityActionItem] = Field(..., min_length=5)
+    fallback_used: bool = False
 
 
 class ResumeAnalysisResponse(BaseModel):
@@ -40,6 +41,7 @@ class ResumeAnalysisResponse(BaseModel):
     overall_score: Optional[float] = Field(default=None, ge=0, le=100)
     ai_feedback: Optional[str] = None
     full_analysis: Dict[str, Any]
+    fallback_used: bool = False
     persisted: bool = False
     message: Optional[str] = None
 

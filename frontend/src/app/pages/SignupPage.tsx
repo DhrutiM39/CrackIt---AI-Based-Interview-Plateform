@@ -1,33 +1,32 @@
 import { useState, type FormEvent } from "react";
 import { Eye, EyeOff, Brain, Loader2, AlertCircle, CheckCircle2 } from "lucide-react";
 import { useAuth } from "../AuthContext";
+import { PASSWORD_RULES, validatePassword } from "../../lib/passwordPolicy";
 
-// ─── Design tokens (mirror App.tsx) ──────────────────────────────────────────
+// ─── Design tokens (theme-aware via CSS variables) ────────────────────────────
 const C = {
-  bg:         "#0D1724",
-  card:       "#132131",
-  surface:    "#172A3C",
-  border:     "#2A3D52",
-  muted:      "#9EACBA",
-  text:       "#EDF2F4",
-  purple:     "#6D9995",
-  cyan:       "#7E9BB5",
-  green:      "#9BAF9C",
-  red:        "#C96B68",
-  grad:       "linear-gradient(135deg, #31536D 0%, #477773 100%)",
+  bg:         "var(--crackit-bg, #0D1724)",
+  card:       "var(--crackit-card, #132131)",
+  surface:    "var(--crackit-surface, #1A2B3D)",
+  border:     "var(--crackit-border, #2A3D52)",
+  muted:      "var(--crackit-muted, #B2BFCB)",
+  text:       "var(--crackit-text, #EDF2F4)",
+  purple:     "var(--crackit-purple, #7BB5B2)",
+  cyan:       "var(--crackit-cyan, #93B8D8)",
+  green:      "var(--crackit-green, #A6C4A7)",
+  red:        "var(--crackit-red, #EF8A87)",
+  grad:       "var(--crackit-grad, linear-gradient(135deg, #2C5570 0%, #386F6A 100%))",
 };
 
-const passwordRules = [
-  { label: "At least 8 characters", test: (p: string) => p.length >= 8 },
-  { label: "Contains a letter",     test: (p: string) => /[a-zA-Z]/.test(p) },
-  { label: "Contains a number",     test: (p: string) => /\d/.test(p) },
-];
+const passwordRules = PASSWORD_RULES;
 
 interface SignupPageProps {
   onGoLogin: () => void;
+  onSuccess?: () => void;
+  onGoHome?: () => void;
 }
 
-export default function SignupPage({ onGoLogin }: SignupPageProps) {
+export default function SignupPage({ onGoLogin, onSuccess, onGoHome }: SignupPageProps) {
   const { signup } = useAuth();
 
   const [fullName, setFullName] = useState("");
@@ -42,13 +41,15 @@ export default function SignupPage({ onGoLogin }: SignupPageProps) {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (password.length < 8) {
-      setError("Password must be at least 8 characters.");
+    const pwdError = validatePassword(password);
+    if (pwdError) {
+      setError(pwdError);
       return;
     }
     setLoading(true);
     try {
       await signup(fullName.trim(), email, password);
+      onSuccess?.();
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Signup failed. Please try again."
@@ -75,23 +76,34 @@ export default function SignupPage({ onGoLogin }: SignupPageProps) {
       <div className="w-full max-w-md relative z-10">
         {/* Logo */}
         <div className="flex items-center justify-center gap-3 mb-8">
-          <div
-            className="w-10 h-10 rounded-xl flex items-center justify-center"
-            style={{ background: C.grad, boxShadow: "0 8px 24px rgba(3,12,22,.28)" }}
-          >
-            <Brain size={20} color="white" />
-          </div>
-          <span
-            className="text-2xl font-black"
-            style={{
-              backgroundImage: C.grad,
-              WebkitBackgroundClip: "text",
-              WebkitTextFillColor: "transparent",
-              backgroundClip: "text",
+          <a
+            href="/"
+            onClick={(e) => {
+              if (onGoHome) {
+                e.preventDefault();
+                onGoHome();
+              }
             }}
+            className="flex items-center gap-3"
           >
-            CrackIt
-          </span>
+            <div
+              className="w-10 h-10 rounded-xl flex items-center justify-center"
+              style={{ background: C.grad, boxShadow: "0 8px 24px rgba(3,12,22,.28)" }}
+            >
+              <Brain size={20} color="white" />
+            </div>
+            <span
+              className="text-2xl font-black"
+              style={{
+                backgroundImage: C.grad,
+                WebkitBackgroundClip: "text",
+                WebkitTextFillColor: "transparent",
+                backgroundClip: "text",
+              }}
+            >
+              CrackIt
+            </span>
+          </a>
         </div>
 
         {/* Card */}
@@ -116,10 +128,11 @@ export default function SignupPage({ onGoLogin }: SignupPageProps) {
           {/* Error */}
           {error && (
             <div
+              role="alert"
               className="flex items-start gap-3 rounded-xl p-3.5 mb-5 text-sm"
               style={{
-                background: "rgba(239,68,68,.1)",
-                border: "1px solid rgba(239,68,68,.3)",
+                background: "rgba(239,138,135,.12)",
+                border: `1px solid ${C.red}`,
                 color: C.red,
               }}
             >
@@ -217,10 +230,11 @@ export default function SignupPage({ onGoLogin }: SignupPageProps) {
                 />
                 <button
                   type="button"
+                  aria-label={showPwd ? "Hide password" : "Show password"}
+                  aria-pressed={showPwd}
                   onClick={() => setShowPwd(!showPwd)}
                   className="absolute right-3 top-1/2 -translate-y-1/2"
                   style={{ color: C.muted }}
-                  tabIndex={-1}
                 >
                   {showPwd ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>

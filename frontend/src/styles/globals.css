@@ -10,12 +10,29 @@
 
 * { box-sizing: border-box; }
 
+html, body {
+	max-width: 100%;
+	overflow-x: clip;
+}
+
 body {
 	min-width: 320px;
-	background-color: #0d1724;
+	background-color: var(--crackit-bg, #0d1724);
+	color: var(--crackit-text, #edf2f4);
 	background-image: linear-gradient(rgba(116, 151, 161, 0.035) 1px, transparent 1px), linear-gradient(90deg, rgba(116, 151, 161, 0.035) 1px, transparent 1px);
 	background-size: 32px 32px;
 	animation: crackit-mesh 24s ease-in-out infinite;
+}
+
+/* Ensure contrast on text-white in light mode inside themed cards */
+html.light .text-white {
+	color: var(--crackit-text) !important;
+}
+
+html.light [style*="background: linear-gradient"] .text-white,
+html.light button[style*="linear-gradient"],
+html.light a[style*="linear-gradient"] {
+	color: #ffffff !important;
 }
 
 button, a, [role="button"] {
@@ -24,14 +41,14 @@ button, a, [role="button"] {
 
 button:not(:disabled):hover, a:hover, [role="button"]:hover { transform: translateY(-2px); }
 button:not(:disabled):active, a:active, [role="button"]:active { transform: translateY(0) scale(0.96); }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #6d9995; outline-offset: 2px; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [role="switch"]:focus-visible { outline: 2px solid var(--crackit-purple, #7bb5b2); outline-offset: 2px; }
 
 .crackit-page-enter { animation: crackit-fade-up 320ms ease-out both; }
 .crackit-card-enter { animation: crackit-fade-up 380ms ease-out both; }
 
 .sidebar-active {
 	position: relative;
-	box-shadow: inset 3px 0 0 #6d9995;
+	box-shadow: inset 3px 0 0 var(--crackit-purple, #7bb5b2);
 }
 
 .sidebar-active::after {
@@ -40,5 +57,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 	inset: 7px auto 7px 0;
 	width: 3px;
 	border-radius: 0 3px 3px 0;
-	background: #6d9995;
+	background: var(--crackit-purple, #7bb5b2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*, *::before, *::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+		scroll-behavior: auto !important;
+	}
+	body {
+		animation: none !important;
+	}
 }

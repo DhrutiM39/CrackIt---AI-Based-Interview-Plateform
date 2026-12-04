@@ -3,6 +3,8 @@
 -- Database: PostgreSQL (Supabase)
 -- =====================================================
 
+SET TIME ZONE 'UTC';
+
 -- =====================================================
 -- USERS MODULE
 -- =====================================================
@@ -25,6 +27,11 @@ CREATE TABLE public.users (
         CHECK (experience_level IN ('Fresher','Student','0-1 Years','1-3 Years','3-5 Years','5+ Years')),
 
     streak_count INTEGER NOT NULL DEFAULT 0 CHECK (streak_count >= 0),
+
+    role VARCHAR(20) NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+    is_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    failed_login_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_login_attempts >= 0),
+    locked_until TIMESTAMPTZ NULL,
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -606,6 +613,9 @@ CREATE TABLE public.interview_reports (
     overall_score NUMERIC(5,2)
         CHECK (overall_score >= 0 AND overall_score <= 100),
 
+    confidence_score NUMERIC(5,2)
+        CHECK (confidence_score IS NULL OR (confidence_score >= 0 AND confidence_score <= 100)),
+
     strengths TEXT,
 
     weaknesses TEXT,
@@ -614,9 +624,9 @@ CREATE TABLE public.interview_reports (
 
     pdf_url TEXT,
 
-    generated_at TIMESTAMPTZ DEFAULT NOW(),
+    generated_at TIMESTAMPTZ DEFAULT TIMEZONE('UTC', NOW()),
 
-    updated_at TIMESTAMPTZ DEFAULT NOW()
+    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('UTC', NOW())
 );
 
 -- ==========================================
@@ -725,9 +735,17 @@ CREATE TABLE public.roadmaps (
 
     roadmap_title VARCHAR(255),
 
-    created_at TIMESTAMPTZ DEFAULT NOW(),
+    plan JSONB NOT NULL DEFAULT '{}'::jsonb,
 
-    updated_at TIMESTAMPTZ DEFAULT NOW()
+    status VARCHAR(20) NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'archived')),
+
+    progress_percentage NUMERIC(5,2) NOT NULL DEFAULT 0
+        CHECK (progress_percentage BETWEEN 0 AND 100),
+
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('UTC', NOW()),
+
+    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('UTC', NOW())
 );
 
 ---------------------------------------------------------
@@ -1299,3 +1317,37 @@ $$;
 -- 3. Create a GIN index on public.linkedin_analysis profile_data JSONB column
 CREATE INDEX IF NOT EXISTS idx_linkedin_analysis_profile_data_gin 
 ON public.linkedin_analysis USING gin (profile_data);
+
+-- 4. Prevent updates to immutable interview_reports rows
+CREATE OR REPLACE FUNCTION public.prevent_interview_report_update()
+RETURNS TRIGGER AS $$
+BEGIN
+  RAISE EXCEPTION 'interview_reports rows are immutable and cannot be updated';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_interview_reports_immutable ON public.interview_reports;
+CREATE TRIGGER trg_interview_reports_immutable
+  BEFORE UPDATE ON public.interview_reports
+  FOR EACH ROW
+  EXECUTE FUNCTION public.prevent_interview_report_update();
+
+-- 5. Unique active roadmap per user
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_roadmap_per_user
+ON public.roadmaps(user_id)
+WHERE status = 'active';
+
+-- ==========================================
+-- SECURITY AUDIT LOGS
+-- ==========================================
+CREATE TABLE IF NOT EXISTS public.security_audit_logs (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id UUID NULL REFERENCES public.users(id) ON DELETE SET NULL,
+    action VARCHAR(100) NOT NULL,
+    resource_type VARCHAR(100) NULL,
+    resource_id TEXT NULL,
+    ip_address VARCHAR(64) NULL,
+    user_agent TEXT NULL,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT TIMEZONE('UTC', NOW())
+);

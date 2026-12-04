@@ -1,14 +1,18 @@
 import json
-import time
 import logging
-from typing import List, Dict, Any, Optional
+import random
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
 import google.generativeai as genai
 from fastapi import HTTPException, status
 from pydantic import BaseModel, Field, ValidationError
 
-from app.core.config import GEMINI_API_KEY, GEMINI_MODEL
+from app.core.config import GEMINI_API_KEY, GEMINI_MODEL, GEMINI_TIMEOUT_SECONDS
+from app.schemas.prep import GeneratedQuestion, GeneratedQuestionList
 from app.schemas.resume import ResumeAnalysisResult
-from app.schemas.prep import GeneratedQuestionList, GeneratedQuestion
+from app.services.ai_logging import extract_token_usage
 
 
 # ── Structured output schemas ─────────────────────────────────────────────────
@@ -17,8 +21,9 @@ class InterviewReportAI(BaseModel):
     overall_score: float = Field(..., ge=0, le=100)
     technical_score: float = Field(..., ge=0, le=100)
     communication_score: float = Field(..., ge=0, le=100)
-    strengths: List[str]
-    weaknesses: List[str]
+    confidence_score: float = Field(default=75.0, ge=0, le=100)
+    strengths: List[str] = Field(..., min_length=3)
+    weaknesses: List[str] = Field(..., min_length=3)
     missed_concepts: List[str]
     recommended_topics: List[str]
     summary: str
@@ -39,6 +44,7 @@ class LinkedInAnalysisAI(BaseModel):
     missing_sections: List[str]
     keyword_suggestions: List[str]
     improvement_suggestions: List[str]
+    fallback_used: bool = False
 
 
 class ProjectAnalysisAI(BaseModel):
@@ -53,6 +59,7 @@ class ProjectAnalysisAI(BaseModel):
     interview_questions: List[str]
     suggested_improvements: List[str]
     detected_technologies: List[str] = []
+    fallback_used: bool = False
 
 
 class AnswerRubricAI(BaseModel):
@@ -72,6 +79,28 @@ class AnswerEvaluationAI(BaseModel):
     improved_answer_outline: List[str]
     recommended_topics: List[str]
     feedback_summary: str
+    fallback_used: bool = False
+
+
+class RoadmapWeekTaskAI(BaseModel):
+    id: str
+    title: str
+    skill: str
+    estimated_hours: int = Field(default=3, ge=1, le=40)
+
+
+class RoadmapWeekAI(BaseModel):
+    week: int = Field(..., ge=1, le=24)
+    focus: str
+    goals: List[str]
+    tasks: List[RoadmapWeekTaskAI]
+
+
+class RoadmapPlanAI(BaseModel):
+    title: str
+    summary: str
+    weeks: List[RoadmapWeekAI]
+    fallback_used: bool = False
 
 
 logger = logging.getLogger(__name__)
@@ -147,6 +176,44 @@ class GeminiService:
             genai.configure(api_key=GEMINI_API_KEY)
 
         self.model_name = GEMINI_MODEL or "gemini-3.8-flash"
+        self.timeout_seconds = GEMINI_TIMEOUT_SECONDS
+        self.max_retries = 2
+        self.base_backoff_seconds = 0.5
+        self._meta_local = threading.local()
+
+    def _sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def _set_last_call_meta(
+        self,
+        *,
+        model_name: str,
+        latency_ms: int,
+        tokens_used: Optional[int],
+        fallback_used: bool,
+    ) -> None:
+        self._meta_local.last = {
+            "model_name": model_name,
+            "processing_time_ms": latency_ms,
+            "tokens_used": tokens_used,
+            "status": "fallback" if fallback_used else "success",
+            "fallback_used": fallback_used,
+        }
+
+    def get_last_call_meta(self) -> Dict[str, Any]:
+        return dict(
+            getattr(
+                self._meta_local,
+                "last",
+                {
+                    "model_name": self.model_name,
+                    "processing_time_ms": None,
+                    "tokens_used": None,
+                    "status": "success",
+                    "fallback_used": False,
+                },
+            )
+        )
 
     def _check_api_key(self):
         if not GEMINI_API_KEY:
@@ -155,46 +222,75 @@ class GeminiService:
                 detail="Gemini API is not configured on the server."
             )
 
+    def _generate_with_timeout(self, model: Any, prompt: str, generation_config: Any) -> Any:
+        try:
+            return model.generate_content(
+                prompt,
+                generation_config=generation_config,
+                request_options={"timeout": self.timeout_seconds},
+            )
+        except TypeError:
+            return model.generate_content(
+                prompt,
+                generation_config=generation_config,
+            )
+
     def _call_gemini(self, prompt: str, schema: Any, temperature: float = 0.3) -> dict:
-        """Centralized Gemini API call with automatic model rotation and JSON schema enforcement."""
+        """Centralized Gemini API call with timeout, exponential backoff + jitter, model rotation, and token tracking."""
         self._check_api_key()
         start_time = time.time()
 
-        # Try configured model first, then rotate to fast active models
         models_to_try = [self.model_name]
         for alt in ["gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"]:
             if alt not in models_to_try:
                 models_to_try.append(alt)
 
         last_error = None
-        for m_name in models_to_try:
+        response_schema = _gemini_response_schema(schema)
+        generation_config = genai.types.GenerationConfig(
+            response_mime_type="application/json",
+            response_schema=response_schema,
+            temperature=temperature,
+        )
+
+        for attempt in range(self.max_retries + 1):
+            m_name = models_to_try[attempt % len(models_to_try)]
             try:
                 model = genai.GenerativeModel(m_name)
-                response = model.generate_content(
-                    prompt,
-                    generation_config=genai.types.GenerationConfig(
-                        response_mime_type="application/json",
-                        response_schema=_gemini_response_schema(schema),
-                        temperature=temperature,
-                    ),
+                response = self._generate_with_timeout(model, prompt, generation_config)
+
+                if not getattr(response, "text", None):
+                    raise ValueError(f"Empty response from Gemini model {m_name}")
+
+                result_dict = json.loads(response.text)
+                latency_ms = int((time.time() - start_time) * 1000)
+                tokens_used = extract_token_usage(response)
+                self._set_last_call_meta(
+                    model_name=m_name,
+                    latency_ms=latency_ms,
+                    tokens_used=tokens_used,
+                    fallback_used=False,
                 )
-
-                if not response.text:
-                    continue
-
-                raw_json = response.text
-                try:
-                    result_dict = json.loads(raw_json)
-                    latency_ms = int((time.time() - start_time) * 1000)
-                    return {"data": result_dict, "latency_ms": latency_ms}
-                except json.JSONDecodeError as e:
-                    logger.warning(f"Model {m_name} JSON decode error: {e}")
-                    continue
+                return {
+                    "data": result_dict,
+                    "latency_ms": latency_ms,
+                    "tokens_used": tokens_used,
+                    "model_name": m_name,
+                }
             except Exception as e:
-                logger.warning(f"Gemini model {m_name} attempt error: {e}")
+                logger.warning(f"Gemini model {m_name} attempt {attempt + 1} error: {e}")
                 last_error = e
+                if attempt < self.max_retries:
+                    delay = self.base_backoff_seconds * (2 ** attempt) + random.uniform(0, 0.25)
+                    self._sleep(delay)
 
-        logger.error(f"All Gemini models exhausted. Last error: {last_error}")
+        logger.error(f"All Gemini retries exhausted. Last error: {last_error}")
+        self._set_last_call_meta(
+            model_name=self.model_name,
+            latency_ms=int((time.time() - start_time) * 1000),
+            tokens_used=None,
+            fallback_used=True,
+        )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"AI service error: {str(last_error)}"
@@ -232,6 +328,7 @@ class GeminiService:
         experience_level: str = None,
         duration: str = None,
         language: str = None,
+        resume_context: str = None,
     ) -> GeneratedQuestionList:
         skills_str = ", ".join(skills) if skills else f"core skills for {job_role or 'software engineering'}"
         role_str = f"for a {job_role} role" if job_role else ""
@@ -239,13 +336,14 @@ class GeminiService:
         exp_str = f"tailored for a candidate with {experience_level} experience" if experience_level else ""
         dur_str = f"suited for a {duration} interview session" if duration else ""
         lang_str = f"formulate questions clearly in {language} language context (or English with clear phrasing if standard in tech)" if language and language.lower() != "english" else ""
+        resume_str = f"\nCANDIDATE RESUME CONTEXT (tailor follow-ups where relevant):\n{resume_context[:1500]}\n" if resume_context else ""
 
         prompt = f"""
         You are an expert technical interviewer and talent assessor at a premier technology company.
         Generate a list of {number_of_questions} {difficulty} difficulty {category} interview questions {role_str} {domain_str} {exp_str} {dur_str}.
         Focus on evaluating the following key skills: {skills_str}.
         {lang_str}
-        
+        {resume_str}
         Requirements:
         - Match question depth strictly to {experience_level or '1-3 years'} experience level and {difficulty} difficulty.
         - Questions must be clear, professional, and practical.
@@ -254,7 +352,9 @@ class GeminiService:
         """
         try:
             result = self._call_gemini(prompt, GeneratedQuestionList, temperature=0.7)
-            return GeneratedQuestionList(**result["data"])
+            parsed = GeneratedQuestionList(**result["data"])
+            parsed.fallback_used = False
+            return parsed
         except Exception as e:
             logger.warning(f"Gemini generate_questions failed, using curated questions: {e}")
             return self._fallback_questions(job_role, difficulty, number_of_questions, category)
@@ -482,7 +582,7 @@ class GeminiService:
             "technical": selected_tech
         }
         questions_list = pool.get(cat, pool["technical"])
-        return GeneratedQuestionList(questions=questions_list[:number_of_questions])
+        return GeneratedQuestionList(questions=questions_list[:number_of_questions], fallback_used=True)
 
     # ── Interview Report ───────────────────────────────────────────────────────
 
@@ -525,69 +625,113 @@ class GeminiService:
         - If answers are missing or very weak, scores should reflect that honestly (e.g. 30-50)
 
         Provide:
-        - strengths: 3-5 specific things the candidate did well (based on actual answers)
-        - weaknesses: 3-5 specific areas needing improvement
+        - confidence_score: evaluator confidence 0-100 based on transcript completeness
+        - strengths: at least 3 specific things the candidate did well (based on actual answers)
+        - weaknesses: at least 3 specific areas needing improvement
         - missed_concepts: concepts/topics the candidate clearly didn't know or skipped
         - recommended_topics: 4-6 specific topics/resources the candidate should study next
         - summary: 2-3 sentence overall evaluation paragraph
         - next_steps: 3-5 concrete actionable next steps for the candidate
         """
 
-        try:
-            result = self._call_gemini(prompt, InterviewReportAI, temperature=0.3)
-            return InterviewReportAI(**result["data"])
-        except Exception as e:
-            logger.error(f"Gemini interview report error: {e}")
-            scores = [qa["ai_score"] for qa in questions_and_answers if qa.get("ai_score") is not None]
-            avg = round(sum(scores) / len(scores), 1) if scores else 35.0
-            tech_score = round(min(100.0, avg * 0.96), 1)
-            comm_score = round(min(100.0, max(15.0, avg * 1.04)), 1)
+        default_strengths = [
+            f"Completed the {difficulty} {interview_type} interview workflow for {target_role}.",
+            "Engaged with structured interview prompts in sequence.",
+            "Identified concrete focus areas for subsequent technical preparation.",
+        ]
+        default_weaknesses = [
+            f"Deepen core {target_role} architectural and implementation fundamentals.",
+            "Provide concrete trade-offs, edge cases, and failure-handling mechanisms.",
+            "Include measurable outcomes and production metrics in responses.",
+        ]
 
-            if avg < 50:
-                strengths = [
-                    "Attempted the interview session and identified key learning areas.",
-                    "Maintained professional engagement during the evaluation.",
-                ]
-                weaknesses = [
-                    f"Critical gaps in technical depth and domain fundamentals for {target_role}.",
-                    "Answers lacked concrete architectural trade-offs, mechanisms, or quantitative examples.",
-                ]
-                summary = f"Candidate completed a {difficulty} {interview_type} interview for {target_role} with an overall score of {avg}/100. Responses lacked required technical depth. Intensive review of core concepts and structured practice is strongly recommended."
-            else:
-                strengths = [
-                    f"Demonstrated solid conceptual familiarity with {target_role} domain principles.",
-                    "Articulated problem-solving thought process and key steps clearly.",
-                    "Maintained consistent engagement and professional tone throughout the session.",
-                ]
-                weaknesses = [
-                    "Could provide deeper quantitative metrics and measurable project outcomes.",
-                    "Recommend addressing edge cases, scalability constraints, and failure modes more proactively.",
-                ]
-                summary = f"Candidate successfully completed a {difficulty} {interview_type} interview for {target_role} with an overall score of {avg}/100. Showed strong foundational skills with opportunities to enhance trade-off evaluations."
+        last_err: Exception | None = None
+        for _ in range(2):
+            try:
+                result = self._call_gemini(prompt, InterviewReportAI, temperature=0.3)
+                data = dict(result["data"])
+                strengths = [s for s in (data.get("strengths") or []) if str(s).strip()]
+                weaknesses = [w for w in (data.get("weaknesses") or []) if str(w).strip()]
+                for item in default_strengths:
+                    if len(strengths) >= 3:
+                        break
+                    if item not in strengths:
+                        strengths.append(item)
+                for item in default_weaknesses:
+                    if len(weaknesses) >= 3:
+                        break
+                    if item not in weaknesses:
+                        weaknesses.append(item)
+                data["strengths"] = strengths
+                data["weaknesses"] = weaknesses
+                tech = float(data.get("technical_score") or 0)
+                comm = float(data.get("communication_score") or 0)
+                weighted = round(0.6 * tech + 0.4 * comm, 1)
+                data["overall_score"] = weighted
+                if data.get("confidence_score") is None:
+                    data["confidence_score"] = round(min(95.0, 50.0 + (40.0 * answered / max(1, n))), 1)
+                data["fallback_used"] = False
+                return InterviewReportAI(**data)
+            except Exception as e:
+                last_err = e
 
-            return InterviewReportAI(
-                overall_score=avg,
-                technical_score=tech_score,
-                communication_score=comm_score,
-                strengths=strengths,
-                weaknesses=weaknesses,
-                missed_concepts=[
-                    f"Advanced {target_role} system architecture patterns",
-                    "Production latency & resilience optimizations",
-                ],
-                recommended_topics=[
-                    f"High-throughput design patterns for {target_role}",
-                    "STAR behavioral storytelling with impact metrics",
-                    "Automated integration testing and production debugging",
-                ],
-                summary=summary,
-                next_steps=[
-                    "Review specific rubric points on completeness and structure.",
-                    f"Practice mock questions focused on {target_role} system design trade-offs.",
-                    "Structure behavioral and technical responses with explicit metrics (STAR method).",
-                ],
-                fallback_used=True,
-            )
+        logger.error(f"Gemini interview report error: {last_err}")
+        scores = [qa["ai_score"] for qa in questions_and_answers if qa.get("ai_score") is not None]
+        avg = round(sum(scores) / len(scores), 1) if scores else 35.0
+        tech_score = round(min(100.0, avg * 0.96), 1)
+        comm_score = round(min(100.0, max(15.0, avg * 1.04)), 1)
+        weighted_score = round(0.6 * tech_score + 0.4 * comm_score, 1)
+        confidence_score = round(min(90.0, 40.0 + (40.0 * answered / max(1, n))), 1)
+
+        if avg < 50:
+            strengths = [
+                "Attempted the interview session and identified key learning areas.",
+                "Maintained professional engagement during the evaluation.",
+                "Demonstrated willingness to tackle challenging interview prompts.",
+            ]
+            weaknesses = [
+                f"Critical gaps in technical depth and domain fundamentals for {target_role}.",
+                "Answers lacked concrete architectural trade-offs, mechanisms, or quantitative examples.",
+                "Responses need clearer STAR or step-by-step technical structure.",
+            ]
+            summary = f"Candidate completed a {difficulty} {interview_type} interview for {target_role} with an overall weighted score of {weighted_score}/100. Responses lacked required technical depth. Intensive review of core concepts and structured practice is strongly recommended."
+        else:
+            strengths = [
+                f"Demonstrated solid conceptual familiarity with {target_role} domain principles.",
+                "Articulated problem-solving thought process and key steps clearly.",
+                "Maintained consistent engagement and professional tone throughout the session.",
+            ]
+            weaknesses = [
+                "Could provide deeper quantitative metrics and measurable project outcomes.",
+                "Recommend addressing edge cases, scalability constraints, and failure modes more proactively.",
+                "Strengthen explicit trade-off comparisons across competing architectural options.",
+            ]
+            summary = f"Candidate successfully completed a {difficulty} {interview_type} interview for {target_role} with an overall weighted score of {weighted_score}/100. Showed strong foundational skills with opportunities to enhance trade-off evaluations."
+
+        return InterviewReportAI(
+            overall_score=weighted_score,
+            technical_score=tech_score,
+            communication_score=comm_score,
+            confidence_score=confidence_score,
+            strengths=strengths,
+            weaknesses=weaknesses,
+            missed_concepts=[
+                f"Advanced {target_role} system architecture patterns",
+                "Production latency & resilience optimizations",
+            ],
+            recommended_topics=[
+                f"High-throughput design patterns for {target_role}",
+                "STAR behavioral storytelling with impact metrics",
+                "Automated integration testing and production debugging",
+            ],
+            summary=summary,
+            next_steps=[
+                "Review specific rubric points on completeness and structure.",
+                f"Practice mock questions focused on {target_role} system design trade-offs.",
+                "Structure behavioral and technical responses with explicit metrics (STAR method).",
+            ],
+            fallback_used=True,
+        )
 
     # ── LinkedIn Analysis ──────────────────────────────────────────────────────
 
@@ -618,8 +762,58 @@ class GeminiService:
 
         Be constructive and specific. Focus on tech industry best practices.
         """
-        result = self._call_gemini(prompt, LinkedInAnalysisAI, temperature=0.3)
-        return LinkedInAnalysisAI(**result["data"])
+        try:
+            result = self._call_gemini(prompt, LinkedInAnalysisAI, temperature=0.3)
+            parsed = LinkedInAnalysisAI(**result["data"])
+            parsed.fallback_used = False
+            return parsed
+        except Exception as exc:
+            logger.warning("LinkedIn Gemini call failed, using deterministic fallback: %s", exc)
+            headline = str(profile_data.get("headline") or "")
+            about = str(profile_data.get("about") or profile_data.get("raw_profile_text") or "")
+            exp = str(profile_data.get("experience") or "")
+            skills = profile_data.get("skills") or []
+            edu = str(profile_data.get("education") or "")
+            headline_score = 78.0 if len(headline) >= 20 else 45.0
+            about_score = 76.0 if len(about) >= 80 else 40.0
+            exp_score = 75.0 if len(exp) >= 60 else 45.0
+            skills_score = min(90.0, 40.0 + len(skills) * 8.0) if skills else 45.0
+            edu_score = 80.0 if edu else 50.0
+            profile_score = round((headline_score + about_score + exp_score + skills_score + edu_score) / 5.0, 1)
+            missing = [
+                name
+                for name, val in [("Headline", headline), ("About", about), ("Experience", exp), ("Skills", skills), ("Education", edu)]
+                if not val
+            ]
+            return LinkedInAnalysisAI(
+                profile_score=profile_score,
+                headline_score=headline_score,
+                about_score=about_score,
+                experience_score=exp_score,
+                skills_score=skills_score,
+                education_score=edu_score,
+                summary="Fallback profile evaluation generated from completeness and section depth heuristics.",
+                strengths=[
+                    "Profile sections supplied for structured review.",
+                    "Clear baseline presence for recruiter keyword matching.",
+                    "Opportunity to amplify measurable engineering outcomes.",
+                ],
+                weaknesses=[
+                    "Add quantified business and latency/scale metrics in experience bullets.",
+                    "Include target role keywords prominently in headline and summary.",
+                    "Ensure core skills and project links are explicitly listed.",
+                ],
+                missing_sections=missing,
+                keyword_suggestions=["System Design", "REST APIs", "TypeScript", "Python", "CI/CD"],
+                improvement_suggestions=[
+                    "Include target role and primary tech stack in the headline.",
+                    "Open the About section with a concise value proposition and top achievements.",
+                    "Quantify impact in every experience bullet using metrics.",
+                    "Pin top technical skills aligned with target job descriptions.",
+                    "Add featured project or GitHub repository links.",
+                ],
+                fallback_used=True,
+            )
 
     # ── Project Analysis ───────────────────────────────────────────────────────
 
@@ -651,8 +845,103 @@ class GeminiService:
 
         Be honest and constructive. Focus on real-world engineering value.
         """
-        result = self._call_gemini(prompt, ProjectAnalysisAI, temperature=0.3)
-        return ProjectAnalysisAI(**result["data"])
+        try:
+            result = self._call_gemini(prompt, ProjectAnalysisAI, temperature=0.3)
+            parsed = ProjectAnalysisAI(**result["data"])
+            parsed.fallback_used = False
+            return parsed
+        except Exception as exc:
+            logger.warning("Project Gemini call failed, using deterministic fallback: %s", exc)
+            techs = list(project_info.get("technologies") or []) if isinstance(project_info, dict) else []
+            title = (project_info.get("project_name") if isinstance(project_info, dict) else None) or "Submitted Project"
+            base = 72.0 if codebase else 65.0
+            return ProjectAnalysisAI(
+                overall_score=base,
+                technical_quality=base,
+                complexity_score=min(90.0, base + len(techs) * 2.0),
+                resume_value=base + 3.0,
+                summary=f"Fallback technical review for {title} based on project description and detected technology stack.",
+                strengths=[
+                    f"Clear project scope and problem statement for {title}.",
+                    "Defined technology stack suitable for technical interview discussion.",
+                    "Strong foundation for architectural deep-dive questions.",
+                ],
+                weaknesses=[
+                    "Add automated unit and integration test coverage metrics.",
+                    "Document system architecture trade-offs and scaling bottlenecks.",
+                    "Include benchmark metrics (latency, throughput, or reliability).",
+                ],
+                missing_features=["CI/CD test automation", "Observability and error tracking"],
+                interview_questions=[
+                    f"What was the hardest architectural trade-off you made in {title}?",
+                    "How does your data model handle concurrent updates and growth?",
+                    "How would you scale this system to 10x traffic?",
+                    "What failure modes exist in external dependencies and how do you handle them?",
+                    "What would you refactor first if starting over today?",
+                ],
+                suggested_improvements=[
+                    "Add an architecture diagram and setup instructions to README.md.",
+                    "Add automated tests covering core API contracts and edge cases.",
+                    "Measure and document p95 latency and resource bottlenecks.",
+                    "Add input validation and structured error responses across endpoints.",
+                    "Configure CI checks to lint, typecheck, and test every pull request.",
+                ],
+                detected_technologies=techs,
+                fallback_used=True,
+            )
+
+    # ── Roadmap Plan Generation ────────────────────────────────────────────────
+
+    def generate_roadmap_plan(
+        self,
+        target_role: str,
+        weeks_count: int,
+        gaps: List[Dict[str, Any]],
+    ) -> RoadmapPlanAI:
+        """Generate a structured weekly learning roadmap via Gemini with deterministic fallback."""
+        gap_summary = json.dumps(gaps[:15], indent=2)
+        prompt = f"""
+        You are an expert technical career mentor. Create a {weeks_count}-week interview preparation roadmap for the target role "{target_role}".
+        Prioritize the highest-gap skills below:
+        {gap_summary}
+
+        Return JSON matching the schema with clear weekly focuses, goals, and actionable tasks (each with unique id, title, skill, estimated_hours).
+        """
+        try:
+            result = self._call_gemini(prompt, RoadmapPlanAI, temperature=0.4)
+            parsed = RoadmapPlanAI(**result["data"])
+            parsed.fallback_used = False
+            return parsed
+        except Exception as exc:
+            logger.warning("Roadmap Gemini call failed, using structured fallback: %s", exc)
+            top_gaps = sorted(gaps, key=lambda g: g.get("gap", 0), reverse=True) or [
+                {"skill": "Data Structures & Algorithms", "gap": 40},
+                {"skill": "System Design", "gap": 35},
+                {"skill": "SQL & Databases", "gap": 30},
+                {"skill": "Behavioral STAR Storytelling", "gap": 25},
+            ]
+            weeks: List[RoadmapWeekAI] = []
+            for w in range(1, max(1, weeks_count) + 1):
+                g1 = top_gaps[(w - 1) % len(top_gaps)]["skill"]
+                g2 = top_gaps[w % len(top_gaps)]["skill"]
+                weeks.append(
+                    RoadmapWeekAI(
+                        week=w,
+                        focus=f"{g1} & {g2}",
+                        goals=[f"Close core skill gaps in {g1}", f"Apply {g2} in timed practice"],
+                        tasks=[
+                            RoadmapWeekTaskAI(id=f"w{w}-t1", title=f"Review core concepts and patterns for {g1}", skill=g1, estimated_hours=4),
+                            RoadmapWeekTaskAI(id=f"w{w}-t2", title=f"Solve 10 targeted practice problems in {g2}", skill=g2, estimated_hours=5),
+                            RoadmapWeekTaskAI(id=f"w{w}-t3", title=f"Complete 1 timed mock interview focused on {target_role}", skill=g1, estimated_hours=2),
+                        ],
+                    )
+                )
+            return RoadmapPlanAI(
+                title=f"{target_role} — {weeks_count}-Week Prep Roadmap",
+                summary=f"Structured {weeks_count}-week preparation plan prioritizing your top skill gaps for {target_role}.",
+                weeks=weeks,
+                fallback_used=True,
+            )
 
     # ── Answer Evaluation ──────────────────────────────────────────────────────
 
@@ -710,7 +999,9 @@ class GeminiService:
         """
         try:
             result = self._call_gemini(prompt, AnswerEvaluationAI, temperature=0.2)
-            return AnswerEvaluationAI(**result["data"])
+            parsed = AnswerEvaluationAI(**result["data"])
+            parsed.fallback_used = False
+            return parsed
         except Exception as e:
             logger.warning(f"Answer evaluation AI error, providing content-tailored review: {e}")
             clean_ans = answer.strip()
@@ -753,7 +1044,8 @@ class GeminiService:
                         "3. Discuss trade-offs, scalability considerations, and production best practices.",
                     ],
                     recommended_topics=[f"{category} Fundamentals", "Core System Concepts", "Technical Interview Articulation"],
-                    feedback_summary=f"Insufficient answer (Score: {score}/100). The candidate did not provide substantive technical content addressing the prompt. Review recommended concepts to build confidence."
+                    feedback_summary=f"Insufficient answer (Score: {score}/100). The candidate did not provide substantive technical content addressing the prompt. Review recommended concepts to build confidence.",
+                    fallback_used=True,
                 )
 
             # Analyze real answer for technical depth
@@ -797,7 +1089,8 @@ class GeminiService:
                     "3. Concrete example demonstrating measurable impact or trade-off evaluation.",
                 ],
                 recommended_topics=[f"Advanced {category} Architecture", "Production Scalability & Resilience", "System Design Trade-offs"],
-                feedback_summary=f"Strong, targeted response (Score: {computed_score}/100). Effectively touched on {key_terms_str}. Deepening discussions of edge cases and trade-offs will make it standout."
+                feedback_summary=f"Strong, targeted response (Score: {computed_score}/100). Effectively touched on {key_terms_str}. Deepening discussions of edge cases and trade-offs will make it standout.",
+                fallback_used=True,
             )
 
 

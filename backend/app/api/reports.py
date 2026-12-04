@@ -7,23 +7,28 @@ GET  /reports/{id}          — get full report detail
 GET  /reports/{id}/pdf      — download PDF of the report
 """
 import io
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import StreamingResponse
 
-from app.core.security import get_current_user
+from app.core.pagination import PaginationParams, get_pagination
+from app.core.rate_limit import AI_REQUESTS_PER_MINUTE, rate_limit
+from app.core.security import get_current_user, require_verified_user
 from app.schemas.interview import ReportGenerateRequest, ReportResponse, ReportSummary
 from app.services import report_service
+from app.services.audit_service import get_client_ip, log_security_event
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
+evaluation_router = APIRouter(prefix="/evaluation", tags=["Evaluation"])
 
 
 @router.post(
     "/generate",
     summary="Generate and save an interview report",
+    dependencies=[Depends(rate_limit(AI_REQUESTS_PER_MINUTE, 60, scope="ai_report"))],
 )
 def generate_report(
     body: ReportGenerateRequest,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_verified_user),
 ):
     """
     Generates a complete AI-powered interview report for the given session_id.
@@ -41,10 +46,31 @@ def generate_report(
     "",
     summary="List all reports for current user",
 )
-def list_reports(current_user: dict = Depends(get_current_user)):
-    """Return a summary list of all reports with scores and metadata."""
+def list_reports(
+    pagination: PaginationParams = Depends(get_pagination),
+    current_user: dict = Depends(get_current_user),
+):
+    """Return a paginated summary list of all reports with scores and metadata."""
     user_id: str = current_user["sub"]
-    return report_service.list_reports(user_id=user_id)
+    return report_service.list_reports(
+        user_id=user_id,
+        limit=pagination.limit,
+        offset=pagination.offset,
+    )
+
+
+@evaluation_router.get(
+    "/{session_id}",
+    summary="Evaluation alias returning or generating report for a completed interview session",
+)
+def get_evaluation_by_session(
+    session_id: int,
+    current_user: dict = Depends(require_verified_user),
+):
+    return report_service.generate_and_save_report(
+        session_id=session_id,
+        user_id=current_user["sub"],
+    )
 
 
 @router.get(
@@ -70,6 +96,7 @@ def get_report(
 )
 def download_report_pdf(
     report_id: int,
+    request: Request,
     current_user: dict = Depends(get_current_user),
 ):
     """
@@ -83,6 +110,15 @@ def download_report_pdf(
 
     # Generate PDF bytes
     pdf_bytes = report_service.generate_report_pdf(report)
+
+    log_security_event(
+        "report_export",
+        user_id=user_id,
+        ip_address=get_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+        resource_type="interview_report",
+        resource_id=str(report_id),
+    )
 
     # Build a safe filename
     role = (report.get("target_role") or "interview").replace(" ", "_").lower()

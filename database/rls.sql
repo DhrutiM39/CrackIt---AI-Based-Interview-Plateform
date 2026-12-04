@@ -138,11 +138,18 @@ CREATE POLICY coding_submissions_self_access ON public.coding_submissions FOR AL
 USING (EXISTS (SELECT 1 FROM public.interview_answers ia JOIN public.interview_questions iq ON iq.id = ia.question_id JOIN public.interview_sessions isess ON isess.id = iq.session_id WHERE ia.id = coding_submissions.answer_id AND isess.user_id = auth.uid()))
 WITH CHECK (EXISTS (SELECT 1 FROM public.interview_answers ia JOIN public.interview_questions iq ON iq.id = ia.question_id JOIN public.interview_sessions isess ON isess.id = iq.session_id WHERE ia.id = coding_submissions.answer_id AND isess.user_id = auth.uid()));
 
+-- Interview Reports (immutable — SELECT/INSERT/DELETE only, no UPDATE)
 ALTER TABLE public.interview_reports ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS interview_reports_self_access ON public.interview_reports;
-CREATE POLICY interview_reports_self_access ON public.interview_reports FOR ALL TO authenticated
-USING (EXISTS (SELECT 1 FROM public.interview_sessions isess WHERE isess.id = interview_reports.session_id AND isess.user_id = auth.uid()))
-WITH CHECK (EXISTS (SELECT 1 FROM public.interview_sessions isess WHERE isess.id = interview_reports.session_id AND isess.user_id = auth.uid()));
+DROP POLICY IF EXISTS interview_reports_self_read ON public.interview_reports;
+DROP POLICY IF EXISTS interview_reports_self_insert ON public.interview_reports;
+DROP POLICY IF EXISTS interview_reports_self_delete ON public.interview_reports;
+CREATE POLICY interview_reports_self_read ON public.interview_reports FOR SELECT TO authenticated
+USING (EXISTS (SELECT 1 FROM public.interview_sessions isess WHERE isess.id = interview_reports.session_id AND isess.user_id = (SELECT auth.uid())));
+CREATE POLICY interview_reports_self_insert ON public.interview_reports FOR INSERT TO authenticated
+WITH CHECK (EXISTS (SELECT 1 FROM public.interview_sessions isess WHERE isess.id = interview_reports.session_id AND isess.user_id = (SELECT auth.uid())));
+CREATE POLICY interview_reports_self_delete ON public.interview_reports FOR DELETE TO authenticated
+USING (EXISTS (SELECT 1 FROM public.interview_sessions isess WHERE isess.id = interview_reports.session_id AND isess.user_id = (SELECT auth.uid())));
 
 -- Performance Metrics, Roadmaps, AI Logs
 ALTER TABLE public.performance_metrics ENABLE ROW LEVEL SECURITY;
@@ -172,3 +179,47 @@ WITH CHECK (EXISTS (SELECT 1 FROM public.career_goals cg WHERE cg.id = skill_gap
 ALTER TABLE public.ai_logs ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS ai_logs_self_access ON public.ai_logs;
 CREATE POLICY ai_logs_self_access ON public.ai_logs FOR ALL TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+
+ALTER TABLE public.security_audit_logs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS security_audit_logs_admin_read ON public.security_audit_logs;
+CREATE POLICY security_audit_logs_admin_read
+ON public.security_audit_logs
+FOR SELECT
+TO authenticated
+USING (
+  EXISTS (
+    SELECT 1 FROM public.users u
+    WHERE u.id = (SELECT auth.uid()) AND u.role = 'admin'
+  )
+);
+
+-- Storage buckets & owner-only policies ('resumes', 'reports')
+INSERT INTO storage.buckets (id, name, public)
+VALUES
+  ('resumes', 'resumes', FALSE),
+  ('reports', 'reports', FALSE)
+ON CONFLICT (id) DO UPDATE SET public = EXCLUDED.public;
+
+DROP POLICY IF EXISTS resumes_owner_access ON storage.objects;
+CREATE POLICY resumes_owner_access
+ON storage.objects FOR ALL TO authenticated
+USING (
+  bucket_id = 'resumes'
+  AND (storage.foldername(name))[1] = (SELECT auth.uid())::text
+)
+WITH CHECK (
+  bucket_id = 'resumes'
+  AND (storage.foldername(name))[1] = (SELECT auth.uid())::text
+);
+
+DROP POLICY IF EXISTS reports_owner_access ON storage.objects;
+CREATE POLICY reports_owner_access
+ON storage.objects FOR ALL TO authenticated
+USING (
+  bucket_id = 'reports'
+  AND (storage.foldername(name))[1] = (SELECT auth.uid())::text
+)
+WITH CHECK (
+  bucket_id = 'reports'
+  AND (storage.foldername(name))[1] = (SELECT auth.uid())::text
+);

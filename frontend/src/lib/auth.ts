@@ -25,6 +25,12 @@ export interface StoredUser {
   id: string;
   full_name: string;
   email: string;
+  role?: string;
+  is_verified?: boolean;
+  target_job_role?: string;
+  experience_level?: string;
+  streak_count?: number;
+  profile_photo?: string | null;
 }
 
 export function getUser(): StoredUser | null {

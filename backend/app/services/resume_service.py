@@ -1,6 +1,7 @@
 import io
 import json
 import logging
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 from uuid import uuid4
@@ -10,7 +11,11 @@ from fastapi import HTTPException, UploadFile, status
 from pypdf import PdfReader
 
 from app.core.config import GEMINI_API_KEY, GEMINI_MODEL
+from app.core.ownership import get_owned_record
+from app.core.upload_security import read_validated_upload
 from app.database.supabase import supabase
+from app.schemas.resume import ResumeAnalysisDetail
+from app.services.ai_logging import extract_token_usage, log_ai_call
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +105,13 @@ def extract_text(file_bytes: bytes, filename: str) -> str:
             return "\n".join(pages_text).strip()
 
         if extension == ".docx":
+            with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as z:
+                infos = z.infolist()
+                if len(infos) > 1000 or sum(i.file_size for i in infos) > 50 * 1024 * 1024:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="DOCX archive exceeds safe entry or extracted size limits.",
+                    )
             document = docx.Document(io.BytesIO(file_bytes))
             paragraphs = [p.text for p in document.paragraphs if p.text]
             for table in document.tables:
@@ -530,51 +542,152 @@ def evaluate_resume_locally(
     return build_resume_analysis(resume_text, target_role=target_role, job_description=job_description, filename=filename)
 
 
+def _ensure_min_five_suggestions(plan: list) -> list:
+    defaults = [
+        {"section": "work_experience", "action": "Quantify achievements with concrete metrics (latency, revenue, or scale).", "potential_gain": 7, "impact": "High"},
+        {"section": "skills", "action": "Group technical skills clearly by category (Languages, Frameworks, Cloud, Databases).", "potential_gain": 5, "impact": "High"},
+        {"section": "projects", "action": "Add architecture decisions, stack highlights, and live/GitHub links to key projects.", "potential_gain": 6, "impact": "High"},
+        {"section": "summary", "action": "Tailor the professional summary directly to your target engineering role.", "potential_gain": 5, "impact": "Medium"},
+        {"section": "formatting", "action": "Use clean single-column ATS-friendly formatting with consistent bullet punctuation.", "potential_gain": 4, "impact": "Medium"},
+    ]
+    items = list(plan or [])
+    for d in defaults:
+        if len(items) >= 5:
+            break
+        items.append(d)
+    return items
+
+
 def analyze_with_gemini(
     resume_text: str,
     target_role: Optional[str] = None,
     filename: Optional[str] = None,
     job_description: Optional[str] = None,
+    user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Sends resume text to Google Gemini for deep ATS and semantic evaluation if configured;
-    seamlessly falls back to the high-precision internal ATS engine if not configured or on API failure.
+    Evaluate resume via Gemini with strict Pydantic validation (min 5 suggestions) and timeout;
+    falls back cleanly to the deterministic ATS engine with fallback_used=True.
     """
     role = target_role or ("Software Engineer / Tech Professional" if not job_description else None)
-    # Run the deterministic evidence check first. Besides rejecting non-resumes,
-    # it provides score ceilings so a generic AI response cannot inflate scores.
     evidence_analysis = evaluate_resume_locally(resume_text, target_role=target_role, filename=filename, job_description=job_description)
+    evidence_analysis["priority_action_plan"] = _ensure_min_five_suggestions(
+        evidence_analysis.get("priority_action_plan") or []
+    )
 
     if GEMINI_API_KEY and not GEMINI_API_KEY.startswith("your-") and len(GEMINI_API_KEY.strip()) > 10:
         try:
+            import time
             import google.generativeai as genai
 
             genai.configure(api_key=GEMINI_API_KEY.strip())
             model = genai.GenerativeModel(GEMINI_MODEL or "gemini-3.8-flash")
-
             truncated_text = resume_text[:20000]
             prompt = ANALYSIS_PROMPT.format(target_role=role or "No target role supplied; use general resume quality analysis.", resume_text=truncated_text)
 
-            response = model.generate_content(prompt)
-            if response and response.text:
+            t0 = time.time()
+            try:
+                response = model.generate_content(prompt, request_options={"timeout": 30})
+            except TypeError:
+                response = model.generate_content(prompt)
+            latency_ms = int((time.time() - t0) * 1000)
+
+            if response and getattr(response, "text", None):
                 data = _parse_gemini_json(response.text)
-                if isinstance(data, dict) and data.get("ats_score"):
+                if isinstance(data, dict):
+                    data["priority_action_plan"] = _ensure_min_five_suggestions(data.get("priority_action_plan") or [])
+                    validated = ResumeAnalysisDetail(**data)
+                    out = validated.model_dump()
                     for field, evidence_field in (("overall_score", "overall_score"), ("ats_score", "ats_readiness"), ("readability_score", "readability"), ("keyword_match_score", "keyword_match")):
                         evidence_score = evidence_analysis.get("scores", {}).get(evidence_field)
                         if evidence_score is not None:
-                            data[field] = min(float(data.get(field, evidence_score)), float(evidence_score))
-                    data["candidate"] = evidence_analysis.get("candidate", {})
-                    data.setdefault("target", {"role": target_role, "role_source": "supplied" if target_role else "not_provided", "job_description_provided": bool(job_description)})
-                    return data
+                            out[field] = min(float(out.get(field, evidence_score)), float(evidence_score))
+                    out["candidate"] = evidence_analysis.get("candidate", {})
+                    out.setdefault("target", {"role": target_role, "role_source": "supplied" if target_role else "not_provided", "job_description_provided": bool(job_description)})
+                    out["fallback_used"] = False
+                    if user_id:
+                        log_ai_call(
+                            user_id=user_id,
+                            feature_name="resume_analysis",
+                            model_name=GEMINI_MODEL or "gemini-3.8-flash",
+                            processing_time_ms=latency_ms,
+                            tokens_used=extract_token_usage(response),
+                            status="success",
+                        )
+                    return out
         except Exception as exc:
-            logger.warning(f"Gemini API call failed ({exc}); falling back to local ATS engine.")
+            logger.warning(f"Gemini API call/validation failed ({exc}); falling back to local ATS engine.")
 
-    logger.info("Evaluating resume using high-precision internal ATS evaluation engine.")
+    if user_id:
+        log_ai_call(
+            user_id=user_id,
+            feature_name="resume_analysis",
+            model_name=GEMINI_MODEL or "gemini-3.8-flash",
+            status="fallback",
+        )
+    evidence_analysis["fallback_used"] = True
     return evidence_analysis
 
 
+def generate_resume_pdf(analysis_row: Dict[str, Any]) -> bytes:
+    """Generate a PDF report from a persisted resume_analysis record."""
+    from fpdf import FPDF
+
+    feedback_raw = analysis_row.get("ai_feedback") or "{}"
+    try:
+        parsed = json.loads(feedback_raw) if isinstance(feedback_raw, str) else dict(feedback_raw)
+    except Exception:
+        parsed = {"summary_feedback": str(feedback_raw)}
+
+    from fpdf.enums import XPos, YPos
+
+    def _pdf_safe(value: Any) -> str:
+        return str(value or "").encode("latin-1", "replace").decode("latin-1")
+
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.cell(0, 10, "CrackIt - Resume ATS & AI Analysis Report", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", size=11)
+    pdf.cell(0, 8, f"ATS Score: {analysis_row.get('ats_score', parsed.get('ats_score', 'N/A'))}/100", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.cell(0, 8, f"Overall Score: {parsed.get('overall_score', 'N/A')}/100", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(3)
+    summary = _pdf_safe(parsed.get("summary_feedback") or parsed.get("summary") or "Resume evaluation summary.")
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(pdf.epw, 7, f"Summary: {summary}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(3)
+    actions = parsed.get("priority_action_plan") or []
+    if actions:
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.cell(0, 8, "Actionable Suggestions", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_font("Helvetica", size=10)
+        for item in actions:
+            text = _pdf_safe(item.get("action") if isinstance(item, dict) else str(item))
+            pdf.set_x(pdf.l_margin)
+            pdf.multi_cell(pdf.epw, 6, f"- {text}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    return bytes(pdf.output())
+
+
+def create_signed_resume_url(storage_path_or_url: Optional[str], expires_in: int = 3600) -> Optional[str]:
+    """Generate a short-lived signed URL for a private 'resumes' storage object."""
+    if not storage_path_or_url or storage_path_or_url == "uploaded_locally":
+        return None
+    storage_path = storage_path_or_url
+    if f"/{STORAGE_BUCKET}/" in storage_path:
+        storage_path = storage_path.split(f"/{STORAGE_BUCKET}/", 1)[1].split("?", 1)[0]
+    try:
+        signed = supabase.storage.from_(STORAGE_BUCKET).create_signed_url(storage_path, expires_in)
+        if isinstance(signed, dict):
+            return signed.get("signedURL") or signed.get("signedUrl") or signed.get("signed_url")
+        return getattr(signed, "signed_url", None) or getattr(signed, "signedURL", None)
+    except Exception as exc:
+        logger.warning(f"Signed resume URL generation failed: {exc}")
+        return None
+
+
 def upload_to_supabase_storage(file_bytes: bytes, filename: str, user_id: str) -> Optional[str]:
-    """Uploads document to Supabase Storage bucket 'resumes' if configured."""
+    """Uploads document to private Supabase Storage bucket 'resumes' and returns its storage path."""
     extension = Path(filename).suffix.lower()
     file_id = uuid4().hex
     storage_path = f"{user_id}/{file_id}{extension}"
@@ -590,7 +703,7 @@ def upload_to_supabase_storage(file_bytes: bytes, filename: str, user_id: str) -
             file_bytes,
             {"content-type": content_type, "upsert": "false"},
         )
-        return supabase.storage.from_(STORAGE_BUCKET).get_public_url(storage_path)
+        return storage_path
     except Exception as exc:
         logger.warning(f"Supabase storage upload skipped or failed: {exc}")
         return None
@@ -659,26 +772,11 @@ async def process_resume_upload(
 ) -> Dict[str, Any]:
     """End-to-end resume pipeline: validate -> extract text -> evaluate with Gemini -> optionally persist."""
     filename = file.filename or "resume.pdf"
-    ext = Path(filename).suffix.lower()
-
-    if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file type '{ext}'. Please upload a .pdf or .docx file.",
-        )
-
-    file_bytes = await file.read()
-    if not file_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The uploaded file is empty.",
-        )
-
-    if len(file_bytes) > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File size exceeds the 5MB limit.",
-        )
+    file_bytes, _ext = await read_validated_upload(
+        file,
+        allowed_extensions=ALLOWED_EXTENSIONS,
+        max_bytes=MAX_FILE_SIZE,
+    )
 
     parsed_text = extract_text(file_bytes, filename)
     if not parsed_text or len(parsed_text.strip()) < 20:
@@ -688,22 +786,68 @@ async def process_resume_upload(
         )
 
     # Gemini AI Evaluation
-    analysis = analyze_with_gemini(parsed_text, target_role=target_role, filename=filename, job_description=job_description)
+    analysis = analyze_with_gemini(
+        parsed_text,
+        target_role=target_role,
+        filename=filename,
+        job_description=job_description,
+        user_id=user_id,
+    )
 
-    # Optional Persistence
+    # Persistence
     persisted_id = None
     file_url = None
     if user_id:
         file_url = upload_to_supabase_storage(file_bytes, filename, user_id)
         persisted_id = persist_analysis(user_id, file_url, parsed_text, analysis)
+        if not persisted_id:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to persist resume analysis.",
+            )
 
+    signed_url = create_signed_resume_url(file_url)
     return {
         "success": True,
         "resume_id": persisted_id,
         "ats_score": analysis.get("ats_score"),
         "overall_score": analysis.get("overall_score"),
         "ai_feedback": analysis.get("summary_feedback"),
-        "full_analysis": analysis,
+        "full_analysis": {**analysis, **({"signed_url": signed_url} if signed_url else {})},
+        "fallback_used": bool(analysis.get("fallback_used", False)),
         "persisted": bool(persisted_id),
         "message": "Resume analyzed successfully with Gemini AI" if not user_id else "Resume analyzed and saved to your profile",
     }
+
+
+def delete_resume_analysis(resume_id: int, user_id: str) -> dict:
+    """Delete a user's resume analysis row and clean up linked skills/storage."""
+    existing = get_owned_record(
+        "resume_analysis",
+        resume_id,
+        user_id,
+        select_columns="id, resume_file_url",
+        not_found_detail="Resume analysis not found.",
+        client=supabase,
+    )
+
+    file_url = existing.get("resume_file_url") or ""
+    try:
+        supabase.table("resume_skills").delete().eq("resume_id", resume_id).execute()
+    except Exception:
+        pass
+
+    supabase.table("resume_analysis").delete().eq("id", resume_id).eq("user_id", user_id).execute()
+
+    if file_url and file_url != "uploaded_locally":
+        storage_path = (
+            file_url.split(f"/{STORAGE_BUCKET}/", 1)[1].split("?", 1)[0]
+            if f"/{STORAGE_BUCKET}/" in file_url
+            else file_url
+        )
+        try:
+            supabase.storage.from_(STORAGE_BUCKET).remove([storage_path])
+        except Exception:
+            pass
+
+    return {"deleted": True, "id": resume_id}

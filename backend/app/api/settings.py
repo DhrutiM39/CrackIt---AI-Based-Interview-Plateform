@@ -6,11 +6,12 @@ PATCH /settings — update settings
 """
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.core.security import get_current_user
 from app.database.supabase import supabase
 from app.schemas.settings import SettingsResponse, SettingsUpdateRequest
+from app.services.audit_service import get_client_ip, log_security_event
 
 router = APIRouter(prefix="/settings", tags=["Settings"])
 logger = logging.getLogger(__name__)
@@ -100,3 +101,69 @@ async def update_settings(
     except Exception as e:
         logger.error(f"Update settings error: {e}")
         raise HTTPException(status_code=500, detail="Failed to update settings")
+
+
+@router.get("/export")
+async def export_user_data(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """Export all user-owned profile, analysis, interview, roadmap, and notification records as JSON."""
+    user_id = current_user["sub"]
+    profile_res = supabase.table("users").select("id, full_name, email, target_job_role, experience_level, streak_count, role, is_verified, created_at").eq("id", user_id).execute()
+    settings_res = supabase.table("user_settings").select("*").eq("user_id", user_id).execute()
+    resumes_res = supabase.table("resume_analysis").select("id, ats_score, uploaded_at, ai_feedback").eq("user_id", user_id).execute()
+    linkedin_res = supabase.table("linkedin_analysis").select("id, linkedin_url, analysis_score, analyzed_at, ai_suggestions").eq("user_id", user_id).execute()
+    projects_res = supabase.table("projects").select("id, project_title, description, github_url, created_at").eq("user_id", user_id).execute()
+    interviews_res = supabase.table("interview_sessions").select("*").eq("user_id", user_id).execute()
+    roadmaps_res = supabase.table("roadmaps").select("*").eq("user_id", user_id).execute()
+    notifications_res = supabase.table("notifications").select("*").eq("user_id", user_id).execute()
+
+    log_security_event(
+        "user_data_export",
+        user_id=user_id,
+        ip_address=get_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+        resource_type="user",
+        resource_id=user_id,
+    )
+
+    return {
+        "user": (profile_res.data or [None])[0],
+        "settings": (settings_res.data or [None])[0],
+        "resumes": resumes_res.data or [],
+        "linkedin_analyses": linkedin_res.data or [],
+        "projects": projects_res.data or [],
+        "interview_sessions": interviews_res.data or [],
+        "roadmaps": roadmaps_res.data or [],
+        "notifications": notifications_res.data or [],
+    }
+
+
+@router.delete("/account")
+async def delete_account(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """Delete the authenticated user's account and audit the deletion."""
+    user_id = current_user["sub"]
+    log_security_event(
+        "account_delete",
+        user_id=user_id,
+        ip_address=get_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+        resource_type="user",
+        resource_id=user_id,
+    )
+    try:
+        supabase.table("users").delete().eq("id", user_id).execute()
+    except Exception as exc:
+        logger.error("Failed to delete user row %s: %s", user_id, exc)
+        raise HTTPException(status_code=500, detail="Failed to delete account.") from exc
+
+    try:
+        supabase.auth.admin.delete_user(user_id)
+    except Exception as exc:
+        logger.warning("Auth admin delete_user failed for %s: %s", user_id, exc)
+
+    return {"deleted": True, "user_id": user_id}

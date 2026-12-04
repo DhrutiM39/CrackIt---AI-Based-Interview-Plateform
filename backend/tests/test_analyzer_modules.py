@@ -1,5 +1,6 @@
 import io
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -11,14 +12,32 @@ client = TestClient(app)
 
 
 def override_user():
-    return {"sub": "user-123", "email": "demo@example.com", "full_name": "Demo User"}
+    return {
+        "sub": "user-123",
+        "email": "demo@example.com",
+        "full_name": "Demo User",
+        "role": "user",
+        "is_verified": True,
+    }
 
 
-app.dependency_overrides[get_current_user] = override_user
+@pytest.fixture(autouse=True)
+def _override_current_user():
+    previous = app.dependency_overrides.get(get_current_user)
+    app.dependency_overrides[get_current_user] = override_user
+    try:
+        yield
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_current_user, None)
+        else:
+            app.dependency_overrides[get_current_user] = previous
 
 
 def test_resume_analyzer_route(monkeypatch):
     import app.api.resume as resume_api
+
+    monkeypatch.setattr(resume_api, "enforce_resume_daily_quota", lambda *_a, **_kw: None)
 
     async def fake_process_resume_upload(file, user_id, target_role=None, job_description=None):
         return {

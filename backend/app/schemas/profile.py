@@ -1,5 +1,6 @@
-from pydantic import BaseModel, EmailStr
 from typing import Optional
+
+from pydantic import BaseModel
 
 
 class ProfileResponse(BaseModel):
@@ -10,6 +11,8 @@ class ProfileResponse(BaseModel):
     target_job_role: Optional[str] = None
     experience_level: Optional[str] = None
     streak_count: int = 0
+    role: str = "user"
+    is_verified: bool = False
     created_at: Optional[str] = None
 
 

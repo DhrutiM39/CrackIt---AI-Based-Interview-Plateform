@@ -2,8 +2,12 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List
 import logging
 
-from app.core.security import get_current_user
+from app.core.pagination import PaginationParams, get_pagination, paginate_items
+from app.core.rate_limit import AI_REQUESTS_PER_MINUTE, rate_limit
+from app.core.security import get_current_user, require_verified_user
 from app.database.supabase import supabase
+from app.services.ai_logging import log_ai_call
+from app.services.quota_service import enforce_quiz_topic_daily_quota
 from app.schemas.prep import (
     DomainResponse, DomainDetailResponse, QuestionResponse, 
     SubmitAnswerRequest, SubmitAnswerResponse
@@ -13,7 +17,10 @@ router = APIRouter(prefix="/domains", tags=["Domains"])
 logger = logging.getLogger(__name__)
 
 @router.get("", response_model=List[DomainResponse])
-async def get_domains(current_user: dict = Depends(get_current_user)):
+async def get_domains(
+    pagination: PaginationParams = Depends(get_pagination),
+    current_user: dict = Depends(get_current_user),
+):
     try:
         user_id = current_user["sub"]
         
@@ -43,7 +50,7 @@ async def get_domains(current_user: dict = Depends(get_current_user)):
                 streak=p.get("streak", 0)
             ))
             
-        return result
+        return paginate_items(result, pagination.limit, pagination.offset)
     except Exception as e:
         logger.error(f"Error fetching domains: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -145,7 +152,11 @@ async def get_domain_detail(domain_id: int, current_user: dict = Depends(get_cur
 
 
 @router.get("/{domain_id}/questions", response_model=List[QuestionResponse])
-async def get_domain_questions(domain_id: int, current_user: dict = Depends(get_current_user)):
+async def get_domain_questions(
+    domain_id: int,
+    pagination: PaginationParams = Depends(get_pagination),
+    current_user: dict = Depends(get_current_user),
+):
     try:
         user_id = current_user["sub"]
         
@@ -179,14 +190,22 @@ async def get_domain_questions(domain_id: int, current_user: dict = Depends(get_
                 score=p.get("score")
             ))
             
-        return result
+        return paginate_items(result, pagination.limit, pagination.offset)
     except Exception as e:
         logger.error(f"Error fetching domain questions: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/questions/{question_id}/answer", response_model=SubmitAnswerResponse)
-async def submit_domain_question_answer(question_id: int, payload: SubmitAnswerRequest, current_user: dict = Depends(get_current_user)):
+@router.post(
+    "/questions/{question_id}/answer",
+    response_model=SubmitAnswerResponse,
+    dependencies=[Depends(rate_limit(AI_REQUESTS_PER_MINUTE, 60, scope="ai_domain_quiz"))],
+)
+async def submit_domain_question_answer(
+    question_id: int,
+    payload: SubmitAnswerRequest,
+    current_user: dict = Depends(require_verified_user),
+):
     try:
         user_id = current_user["sub"]
         
@@ -195,6 +214,13 @@ async def submit_domain_question_answer(question_id: int, payload: SubmitAnswerR
             raise HTTPException(status_code=404, detail="Question not found")
         
         question_data = q_res.data[0]
+        topic_id = question_data["topic_id"]
+        quota_feature = enforce_quiz_topic_daily_quota(
+            user_id=user_id,
+            topic_scope="domain",
+            topic_id=topic_id,
+            role=current_user.get("role"),
+        )
         
         # Use Gemini AI to evaluate the answer
         try:
@@ -204,11 +230,12 @@ async def submit_domain_question_answer(question_id: int, payload: SubmitAnswerR
                 answer=payload.answer,
                 difficulty=question_data.get("difficulty", "Medium")
             )
-            score = eval_res.score
+            score = getattr(eval_res, "overall_score", getattr(eval_res, "score", 0))
             is_correct = score >= 60
-            feedback = eval_res.feedback
-            if eval_res.suggestions:
-                feedback += " Suggestions: " + "; ".join(eval_res.suggestions)
+            feedback = getattr(eval_res, "feedback_summary", getattr(eval_res, "feedback", ""))
+            suggestions = getattr(eval_res, "improvement_suggestions", getattr(eval_res, "suggestions", []))
+            if suggestions:
+                feedback += " Suggestions: " + "; ".join(suggestions)
         except HTTPException:
             raise
         except Exception as e:
@@ -228,6 +255,8 @@ async def submit_domain_question_answer(question_id: int, payload: SubmitAnswerR
             supabase.table("user_domain_question_progress").update(progress_data).eq("id", existing_res.data[0]["id"]).execute()
         else:
             supabase.table("user_domain_question_progress").insert(progress_data).execute()
+
+        log_ai_call(user_id=user_id, feature_name=quota_feature)
 
         topic = supabase.table("domain_topics").select("domain_id").eq("id", question_data["topic_id"]).single().execute().data
         domain_id = topic["domain_id"]
@@ -259,7 +288,8 @@ async def submit_domain_question_answer(question_id: int, payload: SubmitAnswerR
         return SubmitAnswerResponse(
             is_correct=is_correct,
             score=score,
-            feedback="Great job!" if is_correct else "Your answer needs more detail."
+            feedback=feedback,
+            correct_answer=question_data.get("answer"),
         )
     except HTTPException:
         raise

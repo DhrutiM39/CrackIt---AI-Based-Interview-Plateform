@@ -17,8 +17,10 @@ import {
   type StoredUser,
 } from "../lib/auth";
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-interface AuthUser extends StoredUser {
+export interface AuthUser extends StoredUser {
+  role?: string;
+  is_verified?: boolean;
+  profile_photo?: string | null;
   target_job_role?: string;
   experience_level?: string;
   streak_count?: number;
@@ -31,17 +33,37 @@ interface AuthContextValue {
   login: (email: string, password: string) => Promise<void>;
   signup: (fullName: string, email: string, password: string) => Promise<void>;
   logout: () => void;
+  updateUser: (partial: Partial<AuthUser>) => void;
+  refreshUser: () => Promise<void>;
 }
 
-// ─── Context ──────────────────────────────────────────────────────────────────
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-// ─── Provider ─────────────────────────────────────────────────────────────────
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUserState] = useState<AuthUser | null>(null);
-  const [loading, setLoading] = useState(true); // true while restoring session
+  const [loading, setLoading] = useState(true);
 
-  // ── Restore session on mount ───────────────────────────────────────────────
+  const syncFromMe = useCallback(async () => {
+    try {
+      const me: MeResponse = await authApi.me();
+      const fullUser: AuthUser = {
+        id: me.id,
+        full_name: me.full_name,
+        email: me.email,
+        role: me.role,
+        is_verified: me.is_verified,
+        target_job_role: me.target_job_role,
+        experience_level: me.experience_level,
+        streak_count: me.streak_count,
+      };
+      setUserState(fullUser);
+      setUser(fullUser);
+    } catch {
+      clearAuth();
+      setUserState(null);
+    }
+  }, []);
+
   useEffect(() => {
     const token = getToken();
     if (!token) {
@@ -49,59 +71,58 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    // Try to restore from localStorage immediately for fast UX
     const cached = getUser();
     if (cached) setUserState(cached);
 
-    // Then validate token by calling /auth/me
-    authApi
-      .me()
-      .then((me: MeResponse) => {
-        const fullUser: AuthUser = {
-          id: me.id,
-          full_name: me.full_name,
-          email: me.email,
-          target_job_role: me.target_job_role,
-          experience_level: me.experience_level,
-          streak_count: me.streak_count,
-        };
-        setUserState(fullUser);
-        setUser({ id: me.id, full_name: me.full_name, email: me.email });
-      })
-      .catch(() => {
-        // Token invalid or expired
-        clearAuth();
-        setUserState(null);
-      })
-      .finally(() => setLoading(false));
+    syncFromMe().finally(() => setLoading(false));
+  }, [syncFromMe]);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      clearAuth();
+      setUserState(null);
+    };
+    window.addEventListener("crackit:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("crackit:unauthorized", onUnauthorized);
   }, []);
 
-  // ── Login ──────────────────────────────────────────────────────────────────
   const login = useCallback(async (email: string, password: string) => {
     const res = await authApi.login(email, password);
     setToken(res.access_token);
     const u: AuthUser = res.user;
-    setUser(res.user);
+    setUser(u);
     setUserState(u);
   }, []);
 
-  // ── Signup ─────────────────────────────────────────────────────────────────
   const signup = useCallback(
     async (fullName: string, email: string, password: string) => {
       const res = await authApi.signup(fullName, email, password);
       setToken(res.access_token);
       const u: AuthUser = res.user;
-      setUser(res.user);
+      setUser(u);
       setUserState(u);
     },
-    []
+    [],
   );
 
-  // ── Logout ─────────────────────────────────────────────────────────────────
   const logout = useCallback(() => {
     clearAuth();
     setUserState(null);
   }, []);
+
+  const updateUser = useCallback((partial: Partial<AuthUser>) => {
+    setUserState((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...partial };
+      setUser(next);
+      return next;
+    });
+  }, []);
+
+  const refreshUser = useCallback(async () => {
+    if (!getToken()) return;
+    await syncFromMe();
+  }, [syncFromMe]);
 
   return (
     <AuthContext.Provider
@@ -112,6 +133,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         login,
         signup,
         logout,
+        updateUser,
+        refreshUser,
       }}
     >
       {children}
@@ -119,7 +142,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
-// ─── Hook ─────────────────────────────────────────────────────────────────────
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAuth must be used inside <AuthProvider>");
