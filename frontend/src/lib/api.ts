@@ -3,7 +3,7 @@
 
 import { clearAuth, getToken } from "./auth";
 
-const BASE_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
+const BASE_URL = (import.meta.env.VITE_API_URL ?? "http://localhost:8000").replace(/\/+$/, "");
 const FALLBACK_BASE_URL = BASE_URL.replace("localhost", "127.0.0.1");
 
 type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -11,6 +11,21 @@ type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 interface RequestOptions {
   body?: unknown;
   headers?: Record<string, string>;
+}
+
+async function fetchWithFallback(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(`${BASE_URL}${path}`, init);
+  } catch {
+    if (FALLBACK_BASE_URL !== BASE_URL) {
+      try {
+        return await fetch(`${FALLBACK_BASE_URL}${path}`, init);
+      } catch {
+        // Fall through to unified backend unreachable error
+      }
+    }
+    throw new Error(`Unable to reach the CrackIt backend at ${BASE_URL}. Start FastAPI and try again.`);
+  }
 }
 
 async function request<T>(
@@ -34,27 +49,11 @@ async function request<T>(
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  let res: Response;
-  try {
-    res = await fetch(`${BASE_URL}${path}`, {
-      method,
-      headers,
-      body: isFormData ? (options.body as FormData) : (options.body ? JSON.stringify(options.body) : undefined),
-    });
-  } catch {
-    if (FALLBACK_BASE_URL === BASE_URL) {
-      throw new Error(`Unable to reach the CrackIt backend at ${BASE_URL}. Start FastAPI and try again.`);
-    }
-    try {
-      res = await fetch(`${FALLBACK_BASE_URL}${path}`, {
-        method,
-        headers,
-        body: isFormData ? (options.body as FormData) : (options.body ? JSON.stringify(options.body) : undefined),
-      });
-    } catch {
-      throw new Error(`Unable to reach the CrackIt backend at ${BASE_URL}. Start FastAPI and try again.`);
-    }
-  }
+  const res = await fetchWithFallback(path, {
+    method,
+    headers,
+    body: isFormData ? (options.body as FormData) : (options.body ? JSON.stringify(options.body) : undefined),
+  });
 
   // 401 on protected routes → clear auth and redirect to login
   if (res.status === 401 && !path.startsWith("/auth/")) {
@@ -338,9 +337,8 @@ export const reportsApi = {
 
   /** Download PDF — returns a Blob URL for <a> download. */
   downloadPdf: async (id: number, filename: string): Promise<void> => {
-    const token = (await import("./auth")).getToken();
-    const BASE_URL = (import.meta as any).env?.VITE_API_URL ?? "http://localhost:8000";
-    const res = await fetch(`${BASE_URL}/reports/${id}/pdf`, {
+    const token = getToken();
+    const res = await fetchWithFallback(`/reports/${id}/pdf`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error(`PDF download failed: HTTP ${res.status}`);
