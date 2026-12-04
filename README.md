@@ -185,6 +185,16 @@ npm run build
 
 The production output is written to `frontend/dist`.
 
+### Check the frontend
+
+```powershell
+cd frontend
+npm test
+npm run typecheck
+```
+
+Signup enforces a password of at least eight characters with at least one letter and one number.
+
 ## API Overview
 
 The FastAPI application groups endpoints by feature:

@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional
 from uuid import uuid4
 
 import docx
+from google import genai
 from fastapi import HTTPException, UploadFile, status
 from pypdf import PdfReader
 
@@ -547,15 +548,14 @@ def analyze_with_gemini(
 
     if GEMINI_API_KEY and not GEMINI_API_KEY.startswith("your-") and len(GEMINI_API_KEY.strip()) > 10:
         try:
-            import google.generativeai as genai
-
-            genai.configure(api_key=GEMINI_API_KEY.strip())
-            model = genai.GenerativeModel(GEMINI_MODEL or "gemini-3.8-flash")
-
             truncated_text = resume_text[:20000]
             prompt = ANALYSIS_PROMPT.format(target_role=role or "No target role supplied; use general resume quality analysis.", resume_text=truncated_text)
 
-            response = model.generate_content(prompt)
+            client = genai.Client(api_key=GEMINI_API_KEY.strip())
+            response = client.models.generate_content(
+                model=GEMINI_MODEL or "gemini-3.8-flash",
+                contents=prompt,
+            )
             if response and response.text:
                 data = _parse_gemini_json(response.text)
                 if isinstance(data, dict) and data.get("ats_score"):

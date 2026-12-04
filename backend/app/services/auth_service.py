@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 
 from fastapi import HTTPException, status
@@ -6,6 +7,8 @@ from app.core.config import ACCESS_TOKEN_EXPIRE_MINUTES, ENVIRONMENT
 from app.core.security import create_access_token
 from app.database.supabase import supabase
 from app.schemas.auth import LoginRequest, SignupRequest
+
+logger = logging.getLogger(__name__)
 
 
 class AuthService:
@@ -43,15 +46,18 @@ class AuthService:
                 detail="Signup failed. Email may already be in use."
             )
 
-        # Attempt to populate public.users profile row if not auto-populated by trigger
         try:
             supabase.table("users").upsert({
                 "id": str(auth_user.id),
                 "full_name": user.full_name,
                 "email": user.email,
             }).execute()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.exception("Failed to persist user profile after signup")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Account was created, but its profile could not be saved. Please try signing in or contact support.",
+            ) from exc
 
         full_name = (auth_user.user_metadata or {}).get("full_name", user.full_name)
 
@@ -166,7 +172,6 @@ class AuthService:
     def get_me(user_id: str) -> dict:
         """
         Fetch the current user's profile from public.users table.
-        Falls back to default profile data if the profile row doesn't exist yet.
         """
         try:
             result = (
@@ -174,19 +179,19 @@ class AuthService:
                 .table("users")
                 .select("id, full_name, email, target_job_role, experience_level, streak_count")
                 .eq("id", user_id)
-                .single()
+                .maybe_single()
                 .execute()
             )
-            if result.data:
-                return result.data
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.exception("Failed to load user profile")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Unable to load user profile.",
+            ) from exc
 
-        return {
-            "id": user_id,
-            "full_name": "",
-            "email": "",
-            "target_job_role": None,
-            "experience_level": None,
-            "streak_count": 0,
-        }
+        if result.data is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User profile not found.",
+            )
+        return result.data

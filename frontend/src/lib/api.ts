@@ -143,6 +143,25 @@ export interface ResumeAnalysisResult {
   improvements: string[];
   sections: SectionScore[];
   keywords: KeywordMatch[];
+  ai_feedback?: string;
+  full_analysis?: {
+    candidate?: { name?: string | null; email?: string | null; phone?: string | null };
+    overall_score?: number;
+    ats_score?: number;
+    readability_score?: number;
+    keyword_match_score?: number;
+    summary_feedback?: string;
+    sections?: Record<string, { name?: string; score?: number; tips?: string[] }>;
+    detected_skills?: Array<{ skill: string; category?: string; confidence?: number }>;
+    found_keywords?: string[];
+    missing_keywords?: string[];
+    priority_action_plan?: Array<{
+      section: string;
+      action: string;
+      potential_gain: number;
+      impact: string;
+    }>;
+  };
 }
 
 export const resumeApi = {

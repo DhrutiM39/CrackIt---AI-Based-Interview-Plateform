@@ -42,10 +42,8 @@ const C = {
 const Grad = ({ children }: { children: React.ReactNode }) => (
   <span style={{ backgroundImage: C.grad, WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent", backgroundClip: "text" }}>{children}</span>
 );
-const Card = ({ children, className = "", style = {}, onClick }: {
-  children: React.ReactNode; className?: string; style?: React.CSSProperties; onClick?: () => void;
-}) => (
-  <div className={`crackit-card-enter ${className}`} onClick={onClick}
+const Card = ({ children, className = "", style = {}, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
+  <div {...props} className={`crackit-card-enter ${className}`}
     style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, boxShadow: "0 12px 30px rgba(3, 12, 22, .18)", ...style }}>{children}</div>
 );
 const ChartTip = ({ active, payload, label }: any) => {

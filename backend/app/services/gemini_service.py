@@ -2,7 +2,7 @@ import json
 import time
 import logging
 from typing import List, Dict, Any, Optional
-import google.generativeai as genai
+from google import genai
 from fastapi import HTTPException, status
 from pydantic import BaseModel, Field, ValidationError
 
@@ -143,21 +143,21 @@ class GeminiService:
     def __init__(self):
         if not GEMINI_API_KEY:
             logger.warning("GEMINI_API_KEY is not set in environment variables.")
-        else:
-            genai.configure(api_key=GEMINI_API_KEY)
+        self.client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
         self.model_name = GEMINI_MODEL or "gemini-3.8-flash"
 
-    def _check_api_key(self):
-        if not GEMINI_API_KEY:
+    def _get_client(self) -> genai.Client:
+        if self.client is None:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Gemini API is not configured on the server."
             )
+        return self.client
 
     def _call_gemini(self, prompt: str, schema: Any, temperature: float = 0.3) -> dict:
         """Centralized Gemini API call with automatic model rotation and JSON schema enforcement."""
-        self._check_api_key()
+        client = self._get_client()
         start_time = time.time()
 
         # Try configured model first, then rotate to fast active models
@@ -169,10 +169,10 @@ class GeminiService:
         last_error = None
         for m_name in models_to_try:
             try:
-                model = genai.GenerativeModel(m_name)
-                response = model.generate_content(
-                    prompt,
-                    generation_config=genai.types.GenerationConfig(
+                response = client.models.generate_content(
+                    model=m_name,
+                    contents=prompt,
+                    config=genai.types.GenerateContentConfig(
                         response_mime_type="application/json",
                         response_schema=_gemini_response_schema(schema),
                         temperature=temperature,

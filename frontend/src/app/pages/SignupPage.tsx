@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Eye, EyeOff, Brain, Loader2, AlertCircle, CheckCircle2 } from "lucide-react";
 import { useAuth } from "../AuthContext";
+import { getPasswordValidationError, passwordRules } from "../../lib/password";
 
 // ─── Design tokens (mirror App.tsx) ──────────────────────────────────────────
 const C = {
@@ -16,12 +17,6 @@ const C = {
   red:        "#C96B68",
   grad:       "linear-gradient(135deg, #31536D 0%, #477773 100%)",
 };
-
-const passwordRules = [
-  { label: "At least 8 characters", test: (p: string) => p.length >= 8 },
-  { label: "Contains a letter",     test: (p: string) => /[a-zA-Z]/.test(p) },
-  { label: "Contains a number",     test: (p: string) => /\d/.test(p) },
-];
 
 interface SignupPageProps {
   onGoLogin: () => void;
@@ -42,8 +37,9 @@ export default function SignupPage({ onGoLogin }: SignupPageProps) {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (password.length < 8) {
-      setError("Password must be at least 8 characters.");
+    const passwordError = getPasswordValidationError(password);
+    if (passwordError) {
+      setError(passwordError);
       return;
     }
     setLoading(true);
