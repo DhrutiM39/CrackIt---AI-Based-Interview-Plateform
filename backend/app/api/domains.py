@@ -16,6 +16,18 @@ from app.schemas.prep import (
 router = APIRouter(prefix="/domains", tags=["Domains"])
 logger = logging.getLogger(__name__)
 
+DOMAIN_ID_ALIASES = {
+    "web": "Full Stack Development",
+    "ai": "AI & Machine Learning",
+    "ds": "Data Science",
+    "cloud": "Cloud Computing",
+    "cyber": "Cyber Security",
+    "devops": "DevOps",
+    "mobile": "Mobile App Development",
+    "test": "Software Testing",
+}
+
+
 @router.get("", response_model=List[DomainResponse])
 async def get_domains(
     pagination: PaginationParams = Depends(get_pagination),
@@ -57,19 +69,40 @@ async def get_domains(
 
 
 @router.post("/{domain_id}/explore")
-async def mark_domain_explored(domain_id: int, current_user: dict = Depends(get_current_user)):
+async def mark_domain_explored(domain_id: str, current_user: dict = Depends(get_current_user)):
     """Persist that the current user started exploring a domain."""
     try:
         user_id = current_user["sub"]
-        domain_res = supabase.table("domains").select("id").eq("id", domain_id).execute()
+
+        try:
+            numeric_domain_id = int(domain_id)
+        except ValueError:
+            domain_name = DOMAIN_ID_ALIASES.get(domain_id.casefold())
+            if domain_name is None:
+                raise HTTPException(status_code=404, detail="Domain not found")
+            domain_res = (
+                supabase.table("domains")
+                .select("id")
+                .eq("domain_name", domain_name)
+                .execute()
+            )
+        else:
+            domain_res = (
+                supabase.table("domains")
+                .select("id")
+                .eq("id", numeric_domain_id)
+                .execute()
+            )
+
         if not domain_res.data:
             raise HTTPException(status_code=404, detail="Domain not found")
+        resolved_domain_id = domain_res.data[0]["id"]
 
         existing_res = (
             supabase.table("user_domain_progress")
             .select("completed_questions,total_questions,completion_percentage,streak")
             .eq("user_id", user_id)
-            .eq("domain_id", domain_id)
+            .eq("domain_id", resolved_domain_id)
             .execute()
         )
         existing = existing_res.data[0] if existing_res.data else {}
@@ -77,14 +110,14 @@ async def mark_domain_explored(domain_id: int, current_user: dict = Depends(get_
 
         supabase.table("user_domain_progress").upsert({
             "user_id": user_id,
-            "domain_id": domain_id,
+            "domain_id": resolved_domain_id,
             "completed_questions": int(existing.get("completed_questions") or 0),
             "total_questions": int(existing.get("total_questions") or 0),
             "completion_percentage": progress,
             "streak": int(existing.get("streak") or 0),
         }, on_conflict="user_id,domain_id").execute()
 
-        return {"domain_id": domain_id, "progress": progress}
+        return {"domain_id": resolved_domain_id, "progress": progress}
     except HTTPException:
         raise
     except Exception as e:
