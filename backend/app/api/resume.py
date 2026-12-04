@@ -95,9 +95,9 @@ def analyze_sample_resume(
 async def get_resume_analyses(current_user: dict = Depends(get_current_user)):
     try:
         response = supabase.table("resume_analysis") \
-            .select("id, uploaded_at, updated_at, ats_score, ai_feedback") \
+            .select("id, uploaded_at, ats_score, ai_feedback") \
             .eq("user_id", current_user["sub"]) \
-            .order("created_at", desc=True) \
+            .order("uploaded_at", desc=True) \
             .execute()
         return response.data
     except Exception as e:
