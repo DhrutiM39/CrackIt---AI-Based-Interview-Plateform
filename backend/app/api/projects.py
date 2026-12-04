@@ -13,9 +13,9 @@ import tempfile
 import zipfile
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 
-from app.core.ownership import get_owned_record
+from app.core.ownership import ensure_owned_delete, get_owned_record
 from app.core.pagination import PaginationParams, get_pagination, paginate_items
 from app.core.rate_limit import AI_REQUESTS_PER_MINUTE, rate_limit
 from app.core.security import get_current_user, require_verified_user
@@ -387,3 +387,16 @@ async def get_project(project_id: int, current_user: dict = Depends(get_current_
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/{project_id}", status_code=204)
+async def delete_project(project_id: int, current_user: dict = Depends(get_current_user)):
+    """Delete an owned project and its cascading analysis records."""
+    ensure_owned_delete(
+        "projects",
+        project_id,
+        current_user["sub"],
+        not_found_detail="Project not found",
+        client=supabase,
+    )
+    return Response(status_code=204)

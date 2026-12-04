@@ -17,7 +17,6 @@ from app.services import (
     interview_service,
     report_service,
     resume_service,
-    roadmap_service,
 )
 from app.utils import codebase_parser
 
@@ -174,49 +173,6 @@ class FakeSupabase:
         return FakeTable(self.tables, name)
 
 
-# ─── Item 1: Roadmap (M9) ────────────────────────────────────────────────────
-
-def test_roadmap_requires_20_skills_generates_archives_and_tracks_completion(monkeypatch):
-    fake_db = FakeSupabase({"roadmaps": [], "ai_logs": []})
-    monkeypatch.setattr(roadmap_service, "supabase", fake_db)
-    monkeypatch.setattr(roadmap_service.gemini_service, "_call_gemini", lambda *_a, **_kw: (_ for _ in ()).throw(Exception("offline")))
-
-    client = TestClient(app)
-    headers = {"Authorization": f"Bearer {_token('rm-user')}"}
-
-    too_few = client.post(
-        "/roadmap/generate",
-        headers=headers,
-        json={"target_role": "Backend Engineer", "weeks": 2, "skills": [{"skill": "Python", "current_level": 60}]},
-    )
-    assert too_few.status_code == 422
-
-    skills_20 = [{"skill": f"Skill {i}", "current_level": 30 + (i % 50), "target_level": 85} for i in range(20)]
-    r1 = client.post("/roadmap/generate", headers=headers, json={"target_role": "Backend Engineer", "weeks": 2, "skills": skills_20})
-    assert r1.status_code == 201
-    p1 = r1.json()
-    assert len(p1["skill_gaps"]) == 20
-    assert p1["status"] == "active"
-    assert p1["fallback_used"] is True
-    first_task_id = p1["weeks"][0]["tasks"][0]["id"]
-
-    # Toggle per-item completion + edit title
-    patched = client.patch("/roadmap", headers=headers, json={"roadmap_title": "Custom Roadmap", "item_id": first_task_id, "completed": True})
-    assert patched.status_code == 200
-    assert patched.json()["roadmap_title"] == "Custom Roadmap"
-    assert first_task_id in patched.json()["completed_items"]
-    assert patched.json()["progress_percentage"] > 0
-
-    # Regenerate archives previous active roadmap (only one active per user)
-    r2 = client.post("/roadmap/generate", headers=headers, json={"target_role": "Backend Engineer", "weeks": 3, "skills": skills_20})
-    assert r2.status_code == 201
-    active = [row for row in fake_db.tables["roadmaps"] if row["status"] == "active"]
-    archived = [row for row in fake_db.tables["roadmaps"] if row["status"] == "archived"]
-    assert len(active) == 1
-    assert len(archived) == 1
-    assert client.get("/roadmap", headers=headers).json()["id"] == r2.json()["id"]
-
-
 # ─── Item 2: Evaluation (M8) ─────────────────────────────────────────────────
 
 def test_evaluation_weighted_score_confidence_min3_comparison_and_alias(monkeypatch):
@@ -304,6 +260,7 @@ def test_interview_durations_resume_context_24h_resume_and_aliases(monkeypatch):
     assert "Python FastAPI" in (captured["resume_context"] or "")
     sid = started.json()["session"]["id"]
     qid = started.json()["question"]["id"]
+    fake_db.tables["interview_sessions"][0]["started_at"] = now.isoformat()
 
     # Alias /interview/{id}/answer
     ans = client.post(f"/interview/{sid}/answer", headers=headers, json={"question_id": qid, "answer_text": "FastAPI uses Pydantic and Starlette."})
@@ -559,22 +516,25 @@ def test_dashboard_10_items_goals_4_charts_settings_export_delete_photo_paginati
                 for i in range(12)
             ],
             "interview_sessions": [{"id": 1, "user_id": "d-user", "interview_type": "Technical", "status": "completed"}],
-            "roadmaps": [
-                {
-                    "id": 1,
-                    "user_id": "d-user",
-                    "status": "active",
-                    "plan": {"weeks": [{"week": 1, "tasks": [{"id": "t1"}, {"id": "t2"}, {"id": "t3"}]}], "completed_items": ["t1"]},
-                }
-            ],
-            "user_subject_progress": [{"user_id": "d-user", "completion_percentage": 60, "subjects": {"id": 1, "subject_name": "SQL"}}],
-            "user_domain_progress": [{"user_id": "d-user", "completion_percentage": 40, "domains": {"id": 1, "domain_name": "Backend"}}],
+            "interview_questions": [{"id": 91, "session_id": 1, "question_text": "Explain indexing."}],
+            "interview_answers": [{"id": 92, "question_id": 91, "answer_text": "A lookup structure."}],
+            "user_subject_progress": [{"user_id": "d-user", "completed_questions": 6, "total_questions": 10, "completion_percentage": 60, "subjects": {"id": 1, "subject_name": "SQL"}}],
+            "user_domain_progress": [{"user_id": "d-user", "completed_questions": 4, "total_questions": 5, "completion_percentage": 40, "domains": {"id": 1, "domain_name": "Backend"}}],
             "resume_analysis": [{"id": i, "user_id": "d-user", "ats_score": 75, "uploaded_at": now.isoformat()} for i in range(12)],
             "linkedin_analysis": [],
             "projects": [],
-            "user_question_progress": [{"user_id": "d-user", "solved_at": now.isoformat()}],
-            "user_domain_question_progress": [],
-            "performance_metrics": [],
+            "user_question_progress": [
+                {"user_id": "d-user", "question_id": 10, "completed": True, "solved_at": now.isoformat()},
+                {"user_id": "d-user", "question_id": 11, "completed": True, "solved_at": (now - timedelta(days=40)).isoformat()},
+                {"user_id": "d-user", "question_id": 12, "completed": False, "solved_at": now.isoformat()},
+            ],
+            "user_domain_question_progress": [
+                {"user_id": "d-user", "question_id": 20, "completed": False, "solved_at": now.isoformat()},
+            ],
+            "performance_metrics": [
+                {"user_id": "d-user", "recorded_at": now.isoformat(), "technical_score": 80},
+                {"user_id": "d-user", "recorded_at": (now - timedelta(days=40)).isoformat(), "technical_score": 20},
+            ],
             "notifications": [{"id": i, "user_id": "d-user", "notification_type": "info", "title": f"N{i}", "message": "M", "is_read": False, "created_at": now.isoformat()} for i in range(5)],
             "security_audit_logs": [],
         }
@@ -585,15 +545,29 @@ def test_dashboard_10_items_goals_4_charts_settings_export_delete_photo_paginati
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {_token('d-user')}"}
 
-    dash = client.get("/dashboard/metrics", headers=headers).json()
+    dash_response = client.get("/dashboard/metrics?range=all", headers=headers)
+    assert dash_response.status_code == 200
+    dash = dash_response.json()
     assert len(dash["interview_history"]) == 10
     assert len(dash["analysis_history"]) == 10
-    assert dash["goals_completed"] == 1
-    assert dash["total_goals"] == 3
-    assert len(dash["weekly_activity"]) == 7
-    assert len(dash["monthly_progress"]) == 4
-    assert len(dash["skills_growth"]) >= 1
+    assert dash["goals_completed"] == 2
+    assert dash["total_goals"] == 6
+    assert sum(point["questions"] for point in dash["line_chart"]) == 2
+    assert sum(point["interviews"] for point in dash["line_chart"]) == 12
+    assert [item["progress"] for item in dash["bar_chart"]] == [60, 40]
+    assert [(item["name"], item["value"]) for item in dash["pie_chart"]] == [("Completed", 10), ("Remaining", 5)]
+    assert dash["radar_chart"] == [{"metric": "Technical", "score": 50}]
+    assert dash["daily_goals"][0]["completed"] == 1
+    assert dash["daily_goals"][1]["completed"] == 1
     assert len(dash["subject_completion"]) >= 1
+    week_dash = client.get("/dashboard/metrics?range=week", headers=headers).json()
+    assert len(week_dash["line_chart"]) == 7
+    assert sum(point["questions"] for point in week_dash["line_chart"]) == 1
+    assert week_dash["mock_interviews_done"] == sum(point["interviews"] for point in week_dash["line_chart"])
+    assert client.get("/dashboard/metrics?range=invalid", headers=headers).status_code == 422
+    fake_db.tables["performance_metrics"] = []
+    no_metrics_dash = client.get("/dashboard/metrics?range=all", headers=headers).json()
+    assert no_metrics_dash["radar_chart"] == []
 
     # Pagination
     assert len(client.get("/notifications?limit=2&offset=1", headers=headers).json()) == 2
@@ -612,6 +586,11 @@ def test_dashboard_10_items_goals_4_charts_settings_export_delete_photo_paginati
     exp = client.get("/settings/export", headers=headers)
     assert exp.status_code == 200
     assert exp.json()["user"]["id"] == "d-user"
+    assert len(exp.json()["interview_reports"]) == 12
+    assert exp.json()["interview_questions"][0]["id"] == 91
+    assert exp.json()["interview_answers"][0]["id"] == 92
+    assert len(exp.json()["progress"]["questions"]) == 3
+    assert len(exp.json()["progress"]["domain_questions"]) == 1
     dele = client.delete("/settings/account", headers=headers)
     assert dele.status_code == 200
     assert dele.json()["deleted"] is True

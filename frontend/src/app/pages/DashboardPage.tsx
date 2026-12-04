@@ -9,7 +9,8 @@ import {
 } from "lucide-react";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
-  ResponsiveContainer, LineChart, Line, AreaChart, Area,
+  ResponsiveContainer, LineChart, Line, PieChart, Pie, Cell,
+  RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar,
 } from "recharts";
 import {
   dashboardApi, settingsApi,
@@ -72,15 +73,16 @@ function ProgressDashboardPage({
   const overallPct = Math.round(metrics?.overall_progress ?? 0);
   const interviewsDone = metrics?.mock_interviews_done ?? 0;
   const streak = metrics?.study_streak ?? user?.streak_count ?? 0;
-  const goalsCompleted = metrics?.goals_completed ?? 0;
-  const totalGoals = metrics?.total_goals ?? 0;
-  const weeklyData = metrics?.weekly_activity ?? [];
-  const monthlyData = metrics?.monthly_progress ?? [];
-  const skillsGrowth = metrics?.skills_growth ?? [];
+  const dailyGoals = metrics?.daily_goals ?? [];
+  const goalsCompleted = dailyGoals.reduce((total, goal) => total + Math.min(goal.completed, goal.target), 0);
+  const totalGoals = dailyGoals.reduce((total, goal) => total + goal.target, 0);
+  const activityData = metrics?.line_chart ?? [];
+  const progressBreakdown = metrics?.bar_chart ?? [];
+  const completionData = metrics?.pie_chart ?? [];
+  const skillScores = metrics?.radar_chart ?? [];
   const interviewHistory = metrics?.interview_history ?? [];
   const analysisHistory = metrics?.analysis_history ?? [];
   const recentActivity = metrics?.recent_activity ?? [];
-  const subjectCompletion = metrics?.subject_completion ?? [];
 
   return (
     <div className="flex-1 overflow-y-auto" style={{ scrollbarWidth: "none" }}>
@@ -126,7 +128,7 @@ function ProgressDashboardPage({
             { label: "Overall progress", value: `${overallPct}%`, icon: <TrendingUp size={16} />, color: C.purple, sub: loading ? "Syncing..." : "Across active subjects & domains" },
             { label: "Mock interviews", value: String(interviewsDone), icon: <Mic size={16} />, color: C.cyan, sub: metrics?.average_interview_score ? `Avg score ${Math.round(metrics.average_interview_score)}%` : "Take your first mock interview" },
             { label: "Study streak", value: `${streak} days`, icon: <Flame size={16} />, color: C.amber, sub: "Study daily to build a streak" },
-            { label: "Roadmap goals", value: totalGoals > 0 ? `${goalsCompleted}/${totalGoals}` : "0/0", icon: <Target size={16} />, color: C.green, sub: totalGoals > 0 ? "Active roadmap milestones" : "Create a roadmap in Roadmap tab" },
+            { label: "Today's goals", value: `${goalsCompleted}/${totalGoals}`, icon: <Target size={16} />, color: C.green, sub: "Daily practice goals" },
           ].map(s => (
             <Card key={s.label} className="p-4">
               <div className="flex items-center gap-2.5 mb-3">
@@ -139,72 +141,98 @@ function ProgressDashboardPage({
           ))}
         </div>
 
-        {/* Range-responsive analytics charts */}
+        <Card className="p-5">
+          <SecHead icon={<Target size={16} />} title="Daily Goals" sub="Progress from today's completed activity" />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {dailyGoals.map((goal) => {
+              const progress = goal.target > 0 ? Math.min(100, (goal.completed / goal.target) * 100) : 0;
+              return (
+                <div key={goal.id} className="p-3 rounded-xl" style={{ background: C.surface, border: `1px solid ${C.border}` }}>
+                  <div className="flex items-center justify-between gap-3 mb-2">
+                    <span className="text-xs font-semibold text-white">{goal.label}</span>
+                    <span className="text-xs font-bold flex-shrink-0" style={{ color: C.cyan }}>{goal.completed}/{goal.target}</span>
+                  </div>
+                  <div className="h-2 rounded-full" style={{ background: C.border }}>
+                    <div className="h-full rounded-full" style={{ width: `${progress}%`, background: C.grad }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <Card className="p-5">
             <SecHead
-              icon={<BarChart3 size={16} />}
-              title={range === "week" ? "Weekly Activity" : range === "month" ? "Monthly Progress" : "Skills Growth"}
-              sub={range === "week" ? "Topics studied and mock interviews" : range === "month" ? "Weekly progression vs target" : "Long-term competency trajectory"}
+              icon={<TrendingUp size={16} />}
+              title={range === "week" ? "Weekly Activity" : range === "month" ? "Monthly Activity" : "Activity Over Time"}
+              sub="Completed practice questions and generated interview reports"
             />
-            {range === "week" && (
-              <ResponsiveContainer width="100%" height={210}>
-                <BarChart id="pd-activity-bar" data={weeklyData} margin={{ top: 4, right: 4, left: -22, bottom: 0 }} barSize={20} barGap={4}>
+            {activityData.length > 0 ? (
+              <ResponsiveContainer width="100%" height={230}>
+                <LineChart id="pd-activity-line" data={activityData} margin={{ top: 4, right: 4, left: -22, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={C.border} vertical={false} />
-                  <XAxis dataKey="day" tick={{ fill: C.muted, fontSize: 10 }} axisLine={false} tickLine={false} />
+                  <XAxis dataKey="period" tick={{ fill: C.muted, fontSize: 10 }} axisLine={false} tickLine={false} />
                   <YAxis tick={{ fill: C.muted, fontSize: 10 }} axisLine={false} tickLine={false} />
                   <Tooltip content={<ChartTip />} />
-                  <Bar dataKey="topics" name="Topics" radius={[4, 4, 0, 0]} fill={C.purple} fillOpacity={0.85} />
-                  <Bar dataKey="mock" name="Mocks" radius={[4, 4, 0, 0]} fill={C.cyan} fillOpacity={0.85} />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-            {range === "month" && (
-              <ResponsiveContainer width="100%" height={210}>
-                <AreaChart id="pd-monthly-area" data={monthlyData} margin={{ top: 4, right: 4, left: -22, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={C.border} vertical={false} />
-                  <XAxis dataKey="week" tick={{ fill: C.muted, fontSize: 10 }} axisLine={false} tickLine={false} />
-                  <YAxis tick={{ fill: C.muted, fontSize: 10 }} axisLine={false} tickLine={false} />
-                  <Tooltip content={<ChartTip />} />
-                  <Area type="monotone" dataKey="progress" stroke={C.purple} fill={C.purple} fillOpacity={0.2} name="Progress" />
-                  <Line type="monotone" dataKey="target" stroke={C.cyan} dot={false} name="Target" />
-                </AreaChart>
-              </ResponsiveContainer>
-            )}
-            {range === "all" && (
-              <ResponsiveContainer width="100%" height={210}>
-                <LineChart id="pd-skills-line" data={skillsGrowth} margin={{ top: 4, right: 4, left: -22, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={C.border} vertical={false} />
-                  <XAxis dataKey="month" tick={{ fill: C.muted, fontSize: 10 }} axisLine={false} tickLine={false} />
-                  <YAxis tick={{ fill: C.muted, fontSize: 10 }} axisLine={false} tickLine={false} />
-                  <Tooltip content={<ChartTip />} />
-                  <Line type="monotone" dataKey="DSA" stroke={C.purple} strokeWidth={2} />
-                  <Line type="monotone" dataKey="System" stroke={C.cyan} strokeWidth={2} />
-                  <Line type="monotone" dataKey="SQL" stroke={C.green} strokeWidth={2} />
+                  <Line type="monotone" dataKey="questions" name="Questions" stroke={C.purple} strokeWidth={2} />
+                  <Line type="monotone" dataKey="interviews" name="Interviews" stroke={C.cyan} strokeWidth={2} />
                 </LineChart>
               </ResponsiveContainer>
+            ) : (
+              <div className="h-[230px] flex items-center justify-center text-xs" style={{ color: C.muted }}>No activity recorded yet.</div>
             )}
           </Card>
 
           <Card className="p-5">
-            <SecHead icon={<BookOpen size={16} />} title="Subject Completion Breakdown" sub="Backend progress across tracked subjects" />
-            {subjectCompletion.length > 0 ? (
-              <ResponsiveContainer width="100%" height={210}>
-                <BarChart id="pd-subject-bar" data={subjectCompletion} margin={{ top: 4, right: 4, left: -22, bottom: 0 }} barSize={22}>
+            <SecHead icon={<BookOpen size={16} />} title="Subject & Domain Completion" sub="Current persisted learning progress" />
+            {progressBreakdown.length > 0 ? (
+              <ResponsiveContainer width="100%" height={230}>
+                <BarChart id="pd-progress-bar" data={progressBreakdown} margin={{ top: 4, right: 4, left: -22, bottom: 0 }} barSize={22}>
                   <CartesianGrid strokeDasharray="3 3" stroke={C.border} vertical={false} />
                   <XAxis dataKey="name" tick={{ fill: C.muted, fontSize: 10 }} axisLine={false} tickLine={false} />
                   <YAxis domain={[0, 100]} tick={{ fill: C.muted, fontSize: 10 }} axisLine={false} tickLine={false} />
                   <Tooltip content={<ChartTip />} />
-                  <Bar dataKey="progress" name="Progress %" radius={[4, 4, 0, 0]} fill={C.green} />
+                  <Bar dataKey="progress" name="Completion %" radius={[4, 4, 0, 0]}>
+                    {progressBreakdown.map((item) => <Cell key={`${item.kind}-${item.name}`} fill={item.color} />)}
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
             ) : (
-              <div className="h-[210px] flex flex-col items-center justify-center text-center">
-                <div className="text-xs mb-3" style={{ color: C.muted }}>No subject completions recorded yet.</div>
-                <button type="button" onClick={() => onNavigate("/subjects")} className="px-4 py-1.5 rounded-lg text-xs font-semibold" style={{ background: `${withAlpha(C.purple, "15")}`, color: C.purple, border: `1px solid ${withAlpha(C.purple, "30")}` }}>
-                  Explore Subjects
-                </button>
-              </div>
+              <div className="h-[230px] flex items-center justify-center text-xs" style={{ color: C.muted }}>No subject or domain progress recorded yet.</div>
+            )}
+          </Card>
+
+          <Card className="p-5">
+            <SecHead icon={<BarChart3 size={16} />} title="Practice Completion" sub="Completed versus remaining tracked questions" />
+            {completionData.length > 0 ? (
+              <ResponsiveContainer width="100%" height={230}>
+                <PieChart id="pd-completion-pie">
+                  <Pie data={completionData} dataKey="value" nameKey="name" outerRadius={78} label>
+                    {completionData.map((item) => <Cell key={item.name} fill={item.color} />)}
+                  </Pie>
+                  <Tooltip content={<ChartTip />} />
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-[230px] flex items-center justify-center text-xs" style={{ color: C.muted }}>Question totals are not available yet.</div>
+            )}
+          </Card>
+
+          <Card className="p-5">
+            <SecHead icon={<TrendingUp size={16} />} title="Interview Skills" sub="Average recorded evaluation scores for this range" />
+            {skillScores.length > 0 ? (
+              <ResponsiveContainer width="100%" height={230}>
+                <RadarChart id="pd-skills-radar" data={skillScores}>
+                  <PolarGrid stroke={C.border} />
+                  <PolarAngleAxis dataKey="metric" tick={{ fill: C.muted, fontSize: 10 }} />
+                  <PolarRadiusAxis domain={[0, 100]} tick={{ fill: C.muted, fontSize: 9 }} />
+                  <Radar dataKey="score" name="Score" stroke={C.purple} fill={C.purple} fillOpacity={0.3} />
+                  <Tooltip content={<ChartTip />} />
+                </RadarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-[230px] flex items-center justify-center text-xs" style={{ color: C.muted }}>No recorded interview skill scores for this range.</div>
             )}
           </Card>
         </div>
@@ -313,7 +341,6 @@ function ProgressDashboardPage({
             <SecHead icon={<Target size={15} />} title="Quick Actions" sub="Continue your preparation" />
             <div className="grid grid-cols-2 gap-2.5">
               {[
-                { label: "AI Roadmap", path: "/roadmap" },
                 { label: "Mock Interview", path: "/interview" },
                 { label: "Resume Audit", path: "/resume" },
                 { label: "Domain Prep", path: "/domains" },

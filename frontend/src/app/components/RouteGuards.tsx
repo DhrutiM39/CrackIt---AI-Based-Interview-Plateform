@@ -49,7 +49,7 @@ export function RequireVerified({ children }: { children: ReactNode }) {
           </div>
           <h2 className="text-lg font-bold">Email Verification Required</h2>
           <p className="text-sm" style={{ color: "#9EACBA" }}>
-            Please verify your email address before using AI analysis, quizzes, roadmap generation, or mock interview tools.
+            Please verify your email address before using AI analysis, quizzes, or mock interview tools.
           </p>
           <button
             type="button"

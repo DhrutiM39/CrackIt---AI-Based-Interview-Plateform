@@ -10,7 +10,6 @@ const {
   mockLogout,
   mockUpdateUser,
   mockRefreshUser,
-  mockRoadmapApi,
   mockAdminApi,
   mockDashboardApi,
   mockSubjectsApi,
@@ -43,12 +42,6 @@ const {
   mockLogout: vi.fn(),
   mockUpdateUser: vi.fn(),
   mockRefreshUser: vi.fn(),
-  mockRoadmapApi: {
-    getActive: vi.fn(),
-    generate: vi.fn(),
-    patch: vi.fn(),
-    history: vi.fn(),
-  },
   mockAdminApi: {
     getAuditLogs: vi.fn(),
     cleanupLinkedInRetention: vi.fn(),
@@ -143,7 +136,6 @@ vi.mock("../lib/api", () => ({
     changePassword: vi.fn().mockResolvedValue({ message: "Changed" }),
     me: vi.fn(),
   },
-  roadmapApi: mockRoadmapApi,
   adminApi: mockAdminApi,
   dashboardApi: mockDashboardApi,
   subjectsApi: mockSubjectsApi,
@@ -160,6 +152,8 @@ vi.mock("../lib/api", () => ({
 }));
 
 import App from "../app/App";
+import MockInterviewPage from "../app/pages/MockInterviewPage";
+import ProjectAnalyzerPage from "../app/pages/ProjectAnalyzerPage";
 
 function renderRoute(initialPath: string) {
   return render(
@@ -195,39 +189,16 @@ describe("Batch 4 Frontend Routing, Guards & API Wiring", () => {
       average_interview_score: 82,
       goals_completed: 2,
       total_goals: 5,
-      weekly_activity: [{ day: "Mon", topics: 2, mock: 1 }],
-      monthly_progress: [{ week: "Week 1", progress: 40, target: 50 }],
-      skills_growth: [{ month: "Dec", DSA: 70, System: 65, OOP: 75, SQL: 80 }],
+      daily_goals: [{ id: "questions", label: "Solve 5 practice questions", completed: 2, target: 5 }],
+      line_chart: [{ period: "Mon", questions: 2, interviews: 1 }],
+      bar_chart: [{ name: "SQL", progress: 70, color: "#5F8B89", kind: "subject" }],
+      pie_chart: [{ name: "Completed", value: 7, color: "#9BAF9C" }],
+      radar_chart: [{ metric: "Technical", score: 70 }],
       recent_activity: [{ id: "a1", type: "Quiz", label: "Completed SQL Trees", time: "Today", color: "#9BAF9C" }],
       subject_completion: [{ id: 1, name: "SQL", progress: 70, color: "#5F8B89" }],
       domain_completion: [],
       interview_history: [{ type: "Technical", score: 84, date: "Dec 1", grade: "B", color: "#9BAF9C" }],
       analysis_history: [{ name: "Resume #1", score: 81, type: "Resume", color: "#9BAF9C" }],
-    });
-    mockRoadmapApi.getActive.mockResolvedValue({
-      id: 10,
-      user_id: "u1",
-      roadmap_title: "Backend Mastery",
-      target_role: "Backend Engineer",
-      status: "active",
-      progress_percentage: 0,
-      skill_gaps: [{ skill: "System Design", current_level: 2, target_level: 4, gap: 2, priority: "High" }],
-      weeks: [{ week: 1, focus: "APIs", goals: ["REST"], tasks: [{ id: "t1", title: "Build FastAPI service", skill: "REST API Design", estimated_hours: 4 }] }],
-      completed_items: [],
-      fallback_used: false,
-    });
-    mockRoadmapApi.history.mockResolvedValue([]);
-    mockRoadmapApi.patch.mockResolvedValue({
-      id: 10,
-      user_id: "u1",
-      roadmap_title: "Backend Mastery",
-      target_role: "Backend Engineer",
-      status: "active",
-      progress_percentage: 100,
-      skill_gaps: [{ skill: "System Design", current_level: 2, target_level: 4, gap: 2, priority: "High" }],
-      weeks: [{ week: 1, focus: "APIs", goals: ["REST"], tasks: [{ id: "t1", title: "Build FastAPI service", skill: "REST API Design", estimated_hours: 4 }] }],
-      completed_items: ["t1"],
-      fallback_used: false,
     });
     mockAdminApi.getAuditLogs.mockResolvedValue([
       { id: 1, user_id: "u1", action: "login_success", ip_address: "127.0.0.1", created_at: "2026-12-01T10:00:00Z" },
@@ -359,14 +330,9 @@ describe("Batch 4 Frontend Routing, Guards & API Wiring", () => {
     expect(await screen.findByText(/Welcome back/i)).toBeInTheDocument();
   });
 
-  it("wires Topbar bell, Ctrl+K search, footer links without href='#', and Roadmap completion toggle", async () => {
-    renderRoute("/roadmap");
-    expect(await screen.findByText("Backend Mastery", {}, { timeout: 4000 })).toBeInTheDocument();
+  it("wires Topbar bell, Ctrl+K search, and footer links", async () => {
+    renderRoute("/dashboard");
     expect(document.querySelector('a[href="#"]')).toBeNull();
-
-    const checkbox = screen.getByRole("checkbox");
-    fireEvent.click(checkbox);
-    await waitFor(() => expect(mockRoadmapApi.patch).toHaveBeenCalledWith({ item_id: "t1", completed: true }));
 
     // Ctrl+K focuses search input and navigates on Enter
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
@@ -379,6 +345,13 @@ describe("Batch 4 Frontend Routing, Guards & API Wiring", () => {
     // Bell button opens notifications page from API
     fireEvent.click(screen.getByRole("button", { name: "Open notifications" }));
     expect(await screen.findByText("Mock Ready")).toBeInTheDocument();
+
+  });
+
+  it("returns 404 for the removed Roadmap route", async () => {
+    renderRoute("/roadmap");
+    expect(await screen.findByText("Page Not Found")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Roadmap/i })).toBeNull();
   });
 
   it("wires Subject Prep real question answer + bookmark and LinkedIn analyzer with in-flight guard", async () => {
@@ -429,6 +402,37 @@ describe("Batch 4 Frontend Routing, Guards & API Wiring", () => {
       });
     });
     expect(await screen.findByText(/Respect LinkedIn Terms of Service/i)).toBeInTheDocument();
+    expect(await screen.findByText("Estimated Recruiter Search")).toBeInTheDocument();
+    expect(screen.getByText("Estimated Before / After")).toBeInTheDocument();
+  });
+
+  it("shows indeterminate progress while a project analysis request is pending", async () => {
+    let resolveAnalysis: ((value: unknown) => void) | null = null;
+    mockProjectsApi.analyzeCodebase.mockImplementation(
+      () => new Promise((resolve) => { resolveAnalysis = resolve; }),
+    );
+    render(<ProjectAnalyzerPage />);
+    const textboxes = screen.getAllByRole("textbox");
+    fireEvent.change(textboxes[0], { target: { value: "Sample project" } });
+    fireEvent.change(textboxes[1], { target: { value: "A project description with enough detail to satisfy the minimum length requirement." } });
+    fireEvent.change(textboxes[2], { target: { value: "https://github.com/example/project" } });
+    fireEvent.click(screen.getByRole("button", { name: "Analyze Codebase" }));
+
+    expect(await screen.findByRole("progressbar", { name: "Project analysis in progress" })).toBeInTheDocument();
+    expect(screen.queryByText(/\d+%/)).not.toBeInTheDocument();
+    await act(async () => {
+      resolveAnalysis?.({
+        overall_score: 80,
+        technical_quality: 78,
+        complexity_score: 70,
+        resume_value: 82,
+        summary: "A clear project summary.",
+        strengths: [],
+        suggested_improvements: [],
+        interview_questions: [],
+      });
+    });
+    expect(await screen.findByText("Project evaluation")).toBeInTheDocument();
   });
 
   it("wires Reports View handler, Profile save/photo, Settings persistence/delete, and Mock Interview retry/countdown", async () => {
@@ -482,5 +486,152 @@ describe("Batch 4 Frontend Routing, Guards & API Wiring", () => {
     const retryBtn = screen.getByRole("button", { name: "Retry" });
     fireEvent.click(retryBtn);
     await waitFor(() => expect(mockReportsApi.generate).toHaveBeenCalledWith(99));
+  });
+
+  it("does not append interim speech-recognition revisions as duplicate answer text", async () => {
+    type MockResult = { 0: { transcript: string }; isFinal: boolean };
+    type MockEvent = { resultIndex: number; results: MockResult[] };
+
+    class MockSpeechRecognition {
+      static instance: MockSpeechRecognition | undefined;
+      onresult: ((event: MockEvent) => void) | null = null;
+      start = vi.fn();
+      stop = vi.fn();
+
+      constructor() {
+        MockSpeechRecognition.instance = this;
+      }
+    }
+
+    const previousSpeechRecognition = Object.getOwnPropertyDescriptor(window, "SpeechRecognition");
+    Object.defineProperty(window, "SpeechRecognition", {
+      configurable: true,
+      value: MockSpeechRecognition,
+    });
+
+    mockInterviewsApi.start.mockResolvedValue({
+      session: { id: 100, status: "in_progress" },
+      questions: [{ id: 101, question_text: "Explain ACID", sequence_no: 1 }],
+      total_questions: 1,
+    });
+
+    const result = (transcript: string, isFinal: boolean): MockResult => ({
+      0: { transcript },
+      isFinal,
+    });
+    const view = render(<MockInterviewPage onFinish={vi.fn()} />);
+
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /Start Interview Session/i }));
+      const answerInput = await screen.findByPlaceholderText("Type your answer, or speak using the microphone…");
+      const micButton = answerInput.parentElement?.querySelector("button");
+      expect(micButton).not.toBeNull();
+      if (!micButton) throw new Error("Microphone button was not rendered.");
+
+      fireEvent.click(micButton);
+      await waitFor(() => expect(MockSpeechRecognition.instance).toBeDefined());
+
+      act(() => MockSpeechRecognition.instance?.onresult?.({ resultIndex: 0, results: [result("I", false)] }));
+      act(() => MockSpeechRecognition.instance?.onresult?.({ resultIndex: 0, results: [result("I aspired", false)] }));
+      expect(answerInput).toHaveValue("");
+
+      act(() => MockSpeechRecognition.instance?.onresult?.({ resultIndex: 0, results: [result("I aspired by the job", true)] }));
+      expect(answerInput).toHaveValue("I aspired by the job");
+
+      act(() => MockSpeechRecognition.instance?.onresult?.({
+        resultIndex: 1,
+        results: [result("I aspired by the job", true), result("and improved reliability", true)],
+      }));
+      expect(answerInput).toHaveValue("I aspired by the job and improved reliability");
+    } finally {
+      view.unmount();
+      if (previousSpeechRecognition) {
+        Object.defineProperty(window, "SpeechRecognition", previousSpeechRecognition);
+      } else {
+        Reflect.deleteProperty(window, "SpeechRecognition");
+      }
+    }
+  });
+
+  it("does not request or render camera video during a mock interview", async () => {
+    const getUserMedia = vi.fn().mockRejectedValue(new Error("Camera access should not be requested."));
+    const previousMediaDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia },
+    });
+
+    mockInterviewsApi.start.mockResolvedValue({
+      session: { id: 101, status: "in_progress" },
+      questions: [{ id: 102, question_text: "Explain ACID", sequence_no: 1 }],
+      total_questions: 1,
+    });
+
+    const view = renderRoute("/interview");
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /Start Interview Session/i }));
+      await screen.findAllByText("Explain ACID");
+
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(document.querySelector("video")).toBeNull();
+      expect(screen.queryByText("Camera Off")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Enable Voice Mic/i })).toBeInTheDocument();
+    } finally {
+      view.unmount();
+      if (previousMediaDevices) {
+        Object.defineProperty(navigator, "mediaDevices", previousMediaDevices);
+      } else {
+        Reflect.deleteProperty(navigator, "mediaDevices");
+      }
+    }
+  });
+
+  it("does not create a local score or feedback in offline practice mode", async () => {
+    mockInterviewsApi.start.mockRejectedValue(new Error("PGRST204: duration_minutes is missing"));
+
+    const view = render(<MockInterviewPage onFinish={vi.fn()} />);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /Start Interview Session/i }));
+      expect(await screen.findByText(/Practice Mode — curated questions only/i)).toBeInTheDocument();
+
+      const answerInput = await screen.findByPlaceholderText("Type your answer, or speak using the microphone…");
+      fireEvent.change(answerInput, { target: { value: "A detailed answer about database indexes." } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Practice Mode has no AI evaluation. This answer was not scored or saved.",
+      );
+      expect(screen.queryByText(/AI Feedback \(Score:/)).not.toBeInTheDocument();
+      expect(screen.queryByText("AI Answer Evaluation & Review")).not.toBeInTheDocument();
+      expect(screen.getByText("PRACTICE")).toBeInTheDocument();
+      expect(mockInterviewsApi.answer).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("preserves an answer and offers retry when AI evaluation fails", async () => {
+    mockInterviewsApi.start.mockResolvedValue({
+      session: { id: 102, status: "in_progress" },
+      questions: [{ id: 103, question_text: "Explain ACID", sequence_no: 1 }],
+      total_questions: 1,
+    });
+    mockInterviewsApi.answer.mockRejectedValue(new Error("AI answer evaluation failed."));
+
+    const view = render(<MockInterviewPage onFinish={vi.fn()} />);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /Start Interview Session/i }));
+      const answerInput = await screen.findByPlaceholderText("Type your answer, or speak using the microphone…");
+      const answer = "Atomicity, consistency, isolation, and durability.";
+      fireEvent.change(answerInput, { target: { value: answer } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("AI feedback could not be generated.");
+      expect(answerInput).toHaveValue(answer);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+      expect(screen.queryByText(/AI Feedback \(Score:/)).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
   });
 });

@@ -514,6 +514,9 @@ CREATE TABLE public.interview_sessions (
     difficulty VARCHAR(20)
         CHECK (difficulty IN ('Easy','Medium','Hard')),
 
+    duration_minutes SMALLINT NOT NULL DEFAULT 30
+        CHECK (duration_minutes IN (15, 30, 45, 60)),
+
     status VARCHAR(20)
         CHECK (
             status IN
@@ -722,65 +725,6 @@ CREATE TABLE public.performance_metrics (
 );
 
 -- =====================================================
--- ROADMAP
--- =====================================================
-
-CREATE TABLE public.roadmaps (
-
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-
-    user_id UUID NOT NULL
-        REFERENCES public.users(id)
-        ON DELETE CASCADE,
-
-    roadmap_title VARCHAR(255),
-
-    plan JSONB NOT NULL DEFAULT '{}'::jsonb,
-
-    status VARCHAR(20) NOT NULL DEFAULT 'active'
-        CHECK (status IN ('active', 'archived')),
-
-    progress_percentage NUMERIC(5,2) NOT NULL DEFAULT 0
-        CHECK (progress_percentage BETWEEN 0 AND 100),
-
-    created_at TIMESTAMPTZ DEFAULT TIMEZONE('UTC', NOW()),
-
-    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('UTC', NOW())
-);
-
----------------------------------------------------------
-
--- ==========================================
--- UPDATED FOR ROADMAP MODULE
--- ==========================================
-
-CREATE TABLE public.roadmap_milestones (
-
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-
-    roadmap_id BIGINT NOT NULL
-        REFERENCES public.roadmaps(id)
-        ON DELETE CASCADE,
-
-    title VARCHAR(255),
-
-    description TEXT,
-
-    status VARCHAR(20)
-        CHECK(status IN ('pending','in_progress','completed')),
-
-    due_date DATE,
-
-    completed_at TIMESTAMPTZ,
-
-    progress_percentage NUMERIC(5,2)
-        DEFAULT 0
-        CHECK (progress_percentage BETWEEN 0 AND 100),
-
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- =====================================================
 -- AI LOGS
 -- =====================================================
 
@@ -846,8 +790,6 @@ CREATE INDEX idx_interview_answers_question_id ON public.interview_answers(quest
 CREATE INDEX idx_coding_submissions_answer_id ON public.coding_submissions(answer_id);
 CREATE INDEX idx_interview_reports_session_id ON public.interview_reports(session_id);
 CREATE INDEX idx_performance_metrics_user_id ON public.performance_metrics(user_id);
-CREATE INDEX idx_roadmaps_user_id ON public.roadmaps(user_id);
-CREATE INDEX idx_roadmap_milestones_roadmap_id ON public.roadmap_milestones(roadmap_id);
 CREATE INDEX idx_career_goals_user_id ON public.career_goals(user_id);
 CREATE INDEX idx_skill_gap_radar_career_goal_id ON public.skill_gap_radar(career_goal_id);
 CREATE INDEX idx_ai_logs_user_id ON public.ai_logs(user_id);
@@ -865,12 +807,24 @@ WHERE is_active = TRUE;
 -- ==========================================
 
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
-CREATE POLICY users_self_access
+CREATE POLICY users_self_read
 ON public.users
-FOR ALL
+FOR SELECT
 TO authenticated
-USING (auth.uid() = id)
-WITH CHECK (auth.uid() = id);
+USING ((SELECT auth.uid()) = id);
+
+CREATE POLICY users_self_update
+ON public.users
+FOR UPDATE
+TO authenticated
+USING ((SELECT auth.uid()) = id)
+WITH CHECK ((SELECT auth.uid()) = id);
+
+REVOKE UPDATE ON TABLE public.users FROM PUBLIC, anon, authenticated;
+REVOKE UPDATE (id, email, streak_count, role, is_verified, failed_login_attempts, locked_until, created_at, updated_at)
+ON TABLE public.users FROM PUBLIC, anon, authenticated;
+GRANT UPDATE (full_name, target_job_role, experience_level, profile_photo)
+ON TABLE public.users TO authenticated;
 
 ALTER TABLE public.user_settings ENABLE ROW LEVEL SECURITY;
 CREATE POLICY user_settings_self_access
@@ -1161,9 +1115,13 @@ WITH CHECK (
 );
 
 ALTER TABLE public.interview_reports ENABLE ROW LEVEL SECURITY;
-CREATE POLICY interview_reports_self_access
+DROP POLICY IF EXISTS interview_reports_self_access ON public.interview_reports;
+DROP POLICY IF EXISTS interview_reports_self_read ON public.interview_reports;
+DROP POLICY IF EXISTS interview_reports_self_insert ON public.interview_reports;
+DROP POLICY IF EXISTS interview_reports_self_delete ON public.interview_reports;
+CREATE POLICY interview_reports_self_read
 ON public.interview_reports
-FOR ALL
+FOR SELECT
 TO authenticated
 USING (
     EXISTS (
@@ -1172,7 +1130,12 @@ USING (
         WHERE isess.id = interview_reports.session_id
           AND isess.user_id = auth.uid()
     )
-)
+);
+
+CREATE POLICY interview_reports_self_insert
+ON public.interview_reports
+FOR INSERT
+TO authenticated
 WITH CHECK (
     EXISTS (
         SELECT 1
@@ -1189,36 +1152,6 @@ FOR ALL
 TO authenticated
 USING (auth.uid() = user_id)
 WITH CHECK (auth.uid() = user_id);
-
-ALTER TABLE public.roadmaps ENABLE ROW LEVEL SECURITY;
-CREATE POLICY roadmaps_self_access
-ON public.roadmaps
-FOR ALL
-TO authenticated
-USING (auth.uid() = user_id)
-WITH CHECK (auth.uid() = user_id);
-
-ALTER TABLE public.roadmap_milestones ENABLE ROW LEVEL SECURITY;
-CREATE POLICY roadmap_milestones_self_access
-ON public.roadmap_milestones
-FOR ALL
-TO authenticated
-USING (
-    EXISTS (
-        SELECT 1
-        FROM public.roadmaps r
-        WHERE r.id = roadmap_milestones.roadmap_id
-          AND r.user_id = auth.uid()
-    )
-)
-WITH CHECK (
-    EXISTS (
-        SELECT 1
-        FROM public.roadmaps r
-        WHERE r.id = roadmap_milestones.roadmap_id
-          AND r.user_id = auth.uid()
-    )
-);
 
 ALTER TABLE public.career_goals ENABLE ROW LEVEL SECURITY;
 CREATE POLICY career_goals_self_access
@@ -1331,11 +1264,6 @@ CREATE TRIGGER trg_interview_reports_immutable
   BEFORE UPDATE ON public.interview_reports
   FOR EACH ROW
   EXECUTE FUNCTION public.prevent_interview_report_update();
-
--- 5. Unique active roadmap per user
-CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_roadmap_per_user
-ON public.roadmaps(user_id)
-WHERE status = 'active';
 
 -- ==========================================
 -- SECURITY AUDIT LOGS

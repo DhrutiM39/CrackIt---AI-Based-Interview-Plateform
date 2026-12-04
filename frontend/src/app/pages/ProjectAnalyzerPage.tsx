@@ -8,7 +8,6 @@ import { projectsApi,
 
 function ProjectAnalyzerPage() {
   const [step, setStep] = useState<"input" | "analyzing" | "results">("input");
-  const [progress, setProgress] = useState(0);
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
   const [uploadType, setUploadType] = useState<"github" | "zip">("github");
@@ -35,12 +34,7 @@ function ProjectAnalyzerPage() {
 
     setSubmitting(true);
     setError(null);
-    setStep("analyzing"); 
-    setProgress(0);
-    
-    const iv = setInterval(() => {
-      setProgress(p => Math.min(p + (Math.random() * 10 + 5), 90));
-    }, 500);
+    setStep("analyzing");
 
     try {
       const formData = new FormData();
@@ -56,11 +50,8 @@ function ProjectAnalyzerPage() {
 
       const result = await projectsApi.analyzeCodebase(formData);
       setAnalysisResult(result);
-      clearInterval(iv);
-      setProgress(100);
-      setTimeout(() => setStep("results"), 400);
+      setStep("results");
     } catch (err: any) {
-      clearInterval(iv);
       setError(err.message || "Failed to analyze project");
       setStep("input");
     } finally {
@@ -179,10 +170,10 @@ function ProjectAnalyzerPage() {
               <div className="text-sm" style={{ color: C.muted }}>Analyzing architecture & code patterns</div>
             </div>
             <div className="w-full max-w-sm">
-              <div className="flex justify-between text-xs mb-2" style={{ color: C.muted }}><span>Processing…</span><span style={{ color: C.green }}>{Math.round(progress)}%</span></div>
-              <div className="h-2 rounded-full" style={{ background: C.border }}>
-                <div className="h-full rounded-full transition-all duration-300"
-                  style={{ width: `${progress}%`, background: "linear-gradient(135deg,#34D399,#A855F7)", boxShadow: "0 0 10px rgba(52,211,153,.5)" }} />
+              <div className="text-xs mb-2" style={{ color: C.muted }}>Processing…</div>
+              <div className="h-2 overflow-hidden rounded-full" style={{ background: C.border }} role="progressbar" aria-label="Project analysis in progress">
+                <div className="h-full w-1/3 animate-pulse rounded-full"
+                  style={{ background: "linear-gradient(135deg,#34D399,#A855F7)", boxShadow: "0 0 10px rgba(52,211,153,.5)" }} />
               </div>
             </div>
           </Card>

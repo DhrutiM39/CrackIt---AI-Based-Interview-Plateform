@@ -1,6 +1,6 @@
 -- =====================================================================
 -- Migration: 20261204_01_batch2_schema_and_storage.sql
--- Purpose:   Sync users security columns, roadmaps plan/status/progress,
+-- Purpose:   Sync users security columns,
 --            immutable interview_reports + confidence_score, UTC defaults,
 --            status/difficulty CHECK constraints, security_audit_logs,
 --            private storage buckets ('resumes', 'reports') & policies,
@@ -28,28 +28,29 @@ BEGIN
       ADD CONSTRAINT users_failed_login_attempts_check CHECK (failed_login_attempts >= 0);
   END IF;
 END $$;
-
--- 2. Roadmaps: plan JSONB, status (active/archived), and progress tracking
-ALTER TABLE public.roadmaps
-  ADD COLUMN IF NOT EXISTS plan JSONB NOT NULL DEFAULT '{}'::jsonb,
-  ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'active',
-  ADD COLUMN IF NOT EXISTS progress_percentage NUMERIC(5,2) NOT NULL DEFAULT 0;
-
+-- 2. Legacy Roadmaps: retain this step for existing installations only
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'roadmaps_status_check') THEN
+  IF to_regclass('public.roadmaps') IS NOT NULL THEN
     ALTER TABLE public.roadmaps
-      ADD CONSTRAINT roadmaps_status_check CHECK (status IN ('active', 'archived'));
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'roadmaps_progress_percentage_check') THEN
-    ALTER TABLE public.roadmaps
-      ADD CONSTRAINT roadmaps_progress_percentage_check CHECK (progress_percentage BETWEEN 0 AND 100);
+      ADD COLUMN IF NOT EXISTS plan JSONB NOT NULL DEFAULT '{}'::jsonb,
+      ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'active',
+      ADD COLUMN IF NOT EXISTS progress_percentage NUMERIC(5,2) NOT NULL DEFAULT 0;
+
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'roadmaps_status_check') THEN
+      ALTER TABLE public.roadmaps
+        ADD CONSTRAINT roadmaps_status_check CHECK (status IN ('active', 'archived'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'roadmaps_progress_percentage_check') THEN
+      ALTER TABLE public.roadmaps
+        ADD CONSTRAINT roadmaps_progress_percentage_check CHECK (progress_percentage BETWEEN 0 AND 100);
+    END IF;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_roadmap_per_user
+      ON public.roadmaps (user_id)
+      WHERE status = 'active';
   END IF;
 END $$;
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_roadmap_per_user
-  ON public.roadmaps (user_id)
-  WHERE status = 'active';
 
 -- 3. Interview reports: confidence_score + immutable UPDATE protection
 ALTER TABLE public.interview_reports
@@ -95,7 +96,8 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'interview_sessions_difficulty_check') THEN
     ALTER TABLE public.interview_sessions ADD CONSTRAINT interview_sessions_difficulty_check CHECK (difficulty IN ('Easy', 'Medium', 'Hard'));
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'roadmap_milestones_status_check') THEN
+  IF to_regclass('public.roadmap_milestones') IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'roadmap_milestones_status_check') THEN
     ALTER TABLE public.roadmap_milestones ADD CONSTRAINT roadmap_milestones_status_check CHECK (status IN ('pending', 'in_progress', 'completed'));
   END IF;
 END $$;
@@ -161,5 +163,10 @@ CREATE INDEX IF NOT EXISTS idx_projects_user_created_desc
 CREATE INDEX IF NOT EXISTS idx_notifications_user_created_desc
   ON public.notifications (user_id, created_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_roadmaps_user_created_desc
-  ON public.roadmaps (user_id, created_at DESC);
+DO $$
+BEGIN
+  IF to_regclass('public.roadmaps') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS idx_roadmaps_user_created_desc
+      ON public.roadmaps (user_id, created_at DESC);
+  END IF;
+END $$;

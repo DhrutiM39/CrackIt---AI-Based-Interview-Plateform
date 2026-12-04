@@ -544,10 +544,6 @@ function SubjectDetailPanel({ s }: { s: typeof SUBJECTS[0] }) {
                 </div>
               </div>
             ))}
-            <button type="button" onClick={() => navigate("/roadmap")} className="w-full mt-1 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-2"
-              style={{ background: "rgba(239,68,68,.1)", color: C.red, border: "1px solid rgba(239,68,68,.25)" }}>
-              <Target size={11} /> Practice Weak Areas in Roadmap
-            </button>
           </div>
         </Card>
 

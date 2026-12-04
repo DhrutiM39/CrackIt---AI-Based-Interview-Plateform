@@ -292,7 +292,7 @@ function LinkedInAnalyzerPage() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               {[
                 { label: "Profile Strength", value: `${analysis.overallScore}/100`, color: scoreColor, sub: "Estimated readiness score", grade: analysis.overallScore >= 80 ? "A" : analysis.overallScore >= 60 ? "B" : "C" },
-                { label: "Recruiter Search", value: `${analysis.recruiterScore}/100`, color: C.cyan, sub: "Estimated from supplied fields", grade: analysis.recruiterScore >= 80 ? "A" : analysis.recruiterScore >= 65 ? "B" : "C" },
+                { label: "Estimated Recruiter Search", value: `${analysis.recruiterScore}/100`, color: C.cyan, sub: "Estimated from supplied fields; not LinkedIn's ranking", grade: analysis.recruiterScore >= 80 ? "A" : analysis.recruiterScore >= 65 ? "B" : "C" },
                 { label: "Completeness", value: `${analysis.completeness}/100`, color: C.green, sub: "Checked profile signals", grade: analysis.completeness >= 80 ? "A" : analysis.completeness >= 60 ? "B" : "C" },
                 { label: "Keyword Coverage", value: `${analysis.keywordCoverage}%`, color: C.amber, sub: `${analysis.matchedKeywords.length} role terms matched`, grade: analysis.keywordCoverage >= 80 ? "A" : analysis.keywordCoverage >= 60 ? "B" : "C" },
               ].map((s) => (
@@ -451,20 +451,20 @@ function LinkedInAnalyzerPage() {
 
               <Card className="p-5 flex flex-col justify-between">
                 <div>
-                  <SecHead icon={<TrendingUp size={16} />} title="Before / after" sub="Estimated optimization gain" />
+                  <SecHead icon={<TrendingUp size={16} />} title="Estimated Before / After" sub="Local projection only; not a measured LinkedIn score" />
                   <div className="space-y-3">
                     <div className="flex items-center justify-between text-xs">
-                      <span style={{ color: C.muted }}>Before</span>
+                      <span style={{ color: C.muted }}>Estimated before</span>
                       <span className="font-bold text-white">{analysis.beforeAfter.before}/100</span>
                     </div>
                     <div className="flex items-center justify-between text-xs">
-                      <span style={{ color: C.muted }}>After</span>
+                      <span style={{ color: C.muted }}>Estimated after</span>
                       <span className="font-bold text-emerald-400">{analysis.beforeAfter.after}/100</span>
                     </div>
                     <div className="h-2 rounded-full" style={{ background: C.border }}>
                       <div className="h-full rounded-full" style={{ width: `${Math.min(100, analysis.beforeAfter.after)}%`, background: "linear-gradient(135deg,#34D399,#22D3EE,#A855F7)" }} />
                     </div>
-                    <div className="text-xs font-bold" style={{ color: C.green }}>+{analysis.beforeAfter.delta} points</div>
+                    <div className="text-xs font-bold" style={{ color: C.green }}>Estimated +{analysis.beforeAfter.delta}-point projection</div>
                   </div>
                 </div>
 

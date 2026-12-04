@@ -279,6 +279,14 @@ def test_database_docs_migrations_and_seed_requirements():
         "idx_notifications_user_created_desc",
     ):
         assert required in mig
+    schema = (REPO_ROOT / "database" / "schema.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE public.roadmaps" not in schema
+    assert "CREATE TABLE public.roadmap_milestones" not in schema
+    roadmap_removal = (
+        REPO_ROOT / "database" / "migrations" / "20261204212603_remove_roadmap_module.sql"
+    ).read_text(encoding="utf-8")
+    assert "DROP TABLE IF EXISTS public.roadmap_milestones" in roadmap_removal
+    assert "DROP TABLE IF EXISTS public.roadmaps" in roadmap_removal
 
     seed = (REPO_ROOT / "database" / "seed.sql").read_text(encoding="utf-8")
     # Count topic tuples per subject

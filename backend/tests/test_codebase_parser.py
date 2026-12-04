@@ -78,6 +78,19 @@ def test_download_github_repo_reports_missing_or_private_repositories(monkeypatc
         codebase_parser.download_github_repo("https://github.com/example/missing")
 
 
+def test_parse_zip_skips_non_utf8_source_and_continues(tmp_path):
+    archive_path = tmp_path / "mixed-encoding.zip"
+    with zipfile.ZipFile(archive_path, "w") as repository:
+        repository.writestr("repo/src/legacy.py", b"# currency \xa2\n")
+        repository.writestr("repo/src/main.py", "print('hello')\n")
+
+    code = codebase_parser.parse_zip_file(str(archive_path))
+
+    assert "main.py" in code
+    assert "print('hello')" in code
+    assert "legacy.py" not in code
+
+
 def test_codebase_route_returns_actionable_error_for_invalid_github_url(client):
     response = client.post(
         "/projects/analyze-codebase",

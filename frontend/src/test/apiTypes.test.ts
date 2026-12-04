@@ -6,7 +6,6 @@ import {
   linkedinApi,
   profileApi,
   resumeApi,
-  roadmapApi,
   settingsApi,
   subjectsApi,
 } from "../lib/api";
@@ -19,9 +18,6 @@ describe("Batch 3 Frontend API Client Types & Contracts", () => {
   });
 
   it("exposes typed client methods for Batch 3 backend endpoints", () => {
-    expect(typeof roadmapApi.generate).toBe("function");
-    expect(typeof roadmapApi.getActive).toBe("function");
-    expect(typeof roadmapApi.patch).toBe("function");
     expect(typeof evaluationApi.getBySession).toBe("function");
     expect(typeof adminApi.getAuditLogs).toBe("function");
     expect(typeof resumeApi.downloadPdf).toBe("function");

@@ -24,6 +24,7 @@ def create_session(
     interview_type: str,
     target_role: str,
     difficulty: str,
+    duration_minutes: int = 30,
 ) -> Dict[str, Any]:
     """Create a new interview session row and return it."""
     try:
@@ -34,6 +35,7 @@ def create_session(
                 "interview_type": interview_type,
                 "target_role": target_role,
                 "difficulty": difficulty,
+                "duration_minutes": parse_interview_duration_minutes(duration_minutes),
                 "status": "in_progress",
             })
             .execute()
@@ -80,6 +82,43 @@ def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def _enforce_session_duration(
+    session: Dict[str, Any],
+    session_id: int,
+    user_id: str,
+    fallback_duration_minutes: int = 60,
+) -> None:
+    started_dt = _parse_iso(session.get("started_at"))
+    if started_dt is None:
+        raise HTTPException(409, "Interview session start time is unavailable.")
+
+    raw_duration = session.get("duration_minutes")
+    try:
+        duration_minutes = (
+            parse_interview_duration_minutes(raw_duration)
+            if raw_duration is not None
+            else fallback_duration_minutes
+        )
+    except ValueError as exc:
+        raise HTTPException(500, "Interview session has an invalid duration.") from exc
+
+    deadline = started_dt + timedelta(minutes=duration_minutes)
+    if datetime.now(timezone.utc) < deadline:
+        return
+
+    if session.get("status") != "completed":
+        result = (
+            supabase.table("interview_sessions")
+            .update({"status": "completed", "ended_at": deadline.isoformat()})
+            .eq("id", session_id)
+            .eq("user_id", user_id)
+            .execute()
+        )
+        if not result.data:
+            raise HTTPException(500, "Unable to complete expired interview session.")
+    raise HTTPException(409, "Maximum interview duration exceeded; session completed.")
+
+
 def resume_dropped_session(session_id: int, user_id: str) -> Dict[str, Any]:
     """Allow resuming a dropped/in-progress session within 24 hours of start."""
     session = get_owned_record(
@@ -91,6 +130,8 @@ def resume_dropped_session(session_id: int, user_id: str) -> Dict[str, Any]:
     )
     if session.get("status") == "completed":
         raise HTTPException(409, "Completed interview sessions cannot be resumed.")
+
+    _enforce_session_duration(session, session_id, user_id)
 
     started_dt = _parse_iso(session.get("started_at"))
     if started_dt and (datetime.now(timezone.utc) - started_dt) > timedelta(hours=RESUME_WINDOW_HOURS):
@@ -123,8 +164,14 @@ def start_ai_session(
     language: str = "English",
 ) -> Dict[str, Any]:
     """Create a session and persist its Gemini-generated question set with resume context."""
-    parse_interview_duration_minutes(duration)
-    session = create_session(user_id, interview_type, target_role, difficulty)
+    duration_minutes = parse_interview_duration_minutes(duration)
+    session = create_session(
+        user_id,
+        interview_type,
+        target_role,
+        difficulty,
+        duration_minutes=duration_minutes,
+    )
     resume_context = _get_latest_resume_context(user_id)
     try:
         generated = gemini_service.generate_questions(
@@ -198,13 +245,12 @@ def evaluate_session_answer(
     if session.get("status") != "in_progress":
         raise HTTPException(409, "This interview is no longer accepting answers")
 
-    started_dt = _parse_iso(session.get("started_at"))
-    if started_dt and (datetime.now(timezone.utc) - started_dt) > timedelta(minutes=max_duration_minutes):
-        supabase.table("interview_sessions").update({
-            "status": "completed",
-            "ended_at": datetime.now(timezone.utc).isoformat(),
-        }).eq("id", session_id).eq("user_id", user_id).execute()
-        raise HTTPException(409, "Maximum interview duration exceeded; session completed.")
+    _enforce_session_duration(
+        session,
+        session_id,
+        user_id,
+        fallback_duration_minutes=max_duration_minutes,
+    )
 
     question_result = supabase.table("interview_questions").select("*").eq("id", question_id).eq("session_id", session_id).execute()
     if not question_result.data:
@@ -277,14 +323,17 @@ def save_question_answer(
     """
     try:
         # Verify ownership before inserting any question or answer rows.
-        get_owned_record(
+        session = get_owned_record(
             "interview_sessions",
             session_id,
             user_id,
-            select_columns="id",
+            select_columns="id,status,started_at,duration_minutes",
             not_found_detail="Interview session not found",
             client=supabase,
         )
+        if session.get("status") != "in_progress":
+            raise HTTPException(409, "This interview is no longer accepting answers")
+        _enforce_session_duration(session, session_id, user_id)
 
         # 1. Insert question
         q_result = (

@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -109,6 +109,7 @@ def client_with_session(status="in_progress", user_id="user-a"):
                     "interview_type": "Technical",
                     "difficulty": "Medium",
                     "target_role": "Backend Developer",
+                    "duration_minutes": 30,
                     "started_at": datetime.now(timezone.utc).isoformat(),
                 }
             ],
@@ -175,13 +176,13 @@ def test_report_requires_completed_session(monkeypatch):
     assert error.value.status_code == 409
 
 
-def test_invalid_gemini_evaluation_is_not_persisted(monkeypatch):
+def test_gemini_failure_is_not_persisted(monkeypatch):
     client = client_with_session()
     monkeypatch.setattr(interview_service, "supabase", client)
     monkeypatch.setattr(
         interview_service.gemini_service,
-        "evaluate_answer",
-        lambda **_kwargs: (_ for _ in ()).throw(HTTPException(502, "AI answer evaluation failed. Please retry shortly.")),
+        "_call_gemini",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("provider unavailable")),
     )
 
     with pytest.raises(HTTPException) as error:
@@ -189,6 +190,23 @@ def test_invalid_gemini_evaluation_is_not_persisted(monkeypatch):
 
     assert error.value.status_code == 502
     assert client.tables["interview_answers"] == []
+
+
+def test_answer_evaluation_does_not_fabricate_feedback_when_gemini_fails(monkeypatch):
+    monkeypatch.setattr(
+        interview_service.gemini_service,
+        "_call_gemini",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("provider unavailable")),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        interview_service.gemini_service.evaluate_answer(
+            question="Explain database indexes.",
+            answer="A database index speeds up lookups.",
+        )
+
+    assert error.value.status_code == 502
+    assert error.value.detail == "AI answer evaluation failed. No feedback was generated; please retry."
 
 
 def test_valid_rubric_output_is_validated_and_stored(monkeypatch):
@@ -203,3 +221,48 @@ def test_valid_rubric_output_is_validated_and_stored(monkeypatch):
     assert len(client.tables["interview_answers"]) == 1
     stored = json.loads(client.tables["interview_answers"][0]["ai_feedback"])
     assert stored["feedback_summary"] == "Good foundation with one important omission."
+
+
+def test_create_session_persists_selected_duration(monkeypatch):
+    client = FakeSupabase({"interview_sessions": []})
+    monkeypatch.setattr(interview_service, "supabase", client)
+
+    session = interview_service.create_session(
+        "user-a",
+        "Technical",
+        "Backend Developer",
+        "Medium",
+        duration_minutes=45,
+    )
+
+    assert session["duration_minutes"] == 45
+
+
+@pytest.mark.parametrize("operation", ["evaluate", "save", "resume"])
+def test_expired_session_cannot_accept_or_resume_work(operation, monkeypatch):
+    status = "abandoned" if operation == "resume" else "in_progress"
+    client = client_with_session(status=status)
+    session = client.tables["interview_sessions"][0]
+    session["duration_minutes"] = 15
+    session["started_at"] = (datetime.now(timezone.utc) - timedelta(minutes=16)).isoformat()
+    monkeypatch.setattr(interview_service, "supabase", client)
+
+    with pytest.raises(HTTPException) as error:
+        if operation == "evaluate":
+            interview_service.evaluate_session_answer(1, 11, "user-a", "answer")
+        elif operation == "save":
+            interview_service.save_question_answer(
+                1,
+                "user-a",
+                "Another question",
+                2,
+                answer_text="answer",
+            )
+        else:
+            interview_service.resume_dropped_session(1, "user-a")
+
+    assert error.value.status_code == 409
+    assert session["status"] == "completed"
+    assert session["ended_at"] is not None
+    assert client.tables["interview_answers"] == []
+    assert len(client.tables["interview_questions"]) == 1

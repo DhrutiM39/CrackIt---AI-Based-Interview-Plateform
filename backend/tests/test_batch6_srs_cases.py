@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import zipfile
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.api import (
@@ -32,7 +33,6 @@ from app.services import (
     quota_service,
     report_service,
     resume_service,
-    roadmap_service,
 )
 from app.utils import codebase_parser
 
@@ -241,7 +241,6 @@ def _patch_supabase_everywhere(monkeypatch, fake_db):
         report_service,
         resume_api,
         resume_service,
-        roadmap_service,
         settings_api,
         subjects_api,
     ):
@@ -354,7 +353,6 @@ def test_tc_um_03_profile_photo_settings_export_and_account_deletion(monkeypatch
             "project_analyses": [],
             "interview_sessions": [],
             "interview_reports": [],
-            "roadmaps": [],
             "notifications": [],
             "security_audit_logs": [],
         }
@@ -396,6 +394,7 @@ def test_tc_um_03_profile_photo_settings_export_and_account_deletion(monkeypatch
     export = client.get("/settings/export", headers=headers)
     assert export.status_code == 200
     assert "user" in export.json()
+    assert "roadmaps" not in export.json()
 
     deleted = client.delete("/settings/account", headers=headers)
     assert deleted.status_code == 200
@@ -606,7 +605,30 @@ def test_tc_mi_01_02_and_tc_ev_01_interview_evaluation_and_pdf(monkeypatch):
         }
     )
     _patch_supabase_everywhere(monkeypatch, fake_db)
-    monkeypatch.setattr(gs_mod.gemini_service, "_call_gemini", lambda *_a, **_kw: (_ for _ in ()).throw(Exception("offline")))
+
+    def fake_gemini_call(_prompt, schema, **_kwargs):
+        if schema is gs_mod.AnswerEvaluationAI:
+            return {
+                "data": {
+                    "overall_score": 78,
+                    "rubric": {
+                        "technical_correctness": 80,
+                        "relevance": 80,
+                        "completeness": 75,
+                        "clarity_structure": 75,
+                    },
+                    "strengths": ["Names connection pooling and indexing as relevant techniques."],
+                    "missing_points": ["Explain how each technique addresses the specific bottleneck."],
+                    "incorrect_or_unclear_points": [],
+                    "improvement_suggestions": ["Connect the chosen techniques to measured query behavior."],
+                    "improved_answer_outline": ["Identify the bottleneck.", "Explain the selected technique and its trade-off."],
+                    "recommended_topics": ["Query planning"],
+                    "feedback_summary": "Relevant techniques were identified, but the answer needs a clearer link to the bottleneck.",
+                },
+            }
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(gs_mod.gemini_service, "_call_gemini", fake_gemini_call)
 
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {_jwt('mi-user')}"}
@@ -651,31 +673,6 @@ def test_tc_mi_01_02_and_tc_ev_01_interview_evaluation_and_pdf(monkeypatch):
 
     rep_pdf = client.get(f"/reports/{rep_json['id']}/pdf", headers=headers)
     assert rep_pdf.status_code == 200 and rep_pdf.content.startswith(b"%PDF")
-
-
-# ─── TC-RM-01 ────────────────────────────────────────────────────────────────
-
-def test_tc_rm_01_roadmap_20_skills_completion_and_archive(monkeypatch):
-    fake_db = FakeSupabase({"roadmaps": [], "ai_logs": []})
-    _patch_supabase_everywhere(monkeypatch, fake_db)
-    monkeypatch.setattr(roadmap_service.gemini_service, "_call_gemini", lambda *_a, **_kw: (_ for _ in ()).throw(Exception("offline")))
-
-    client = TestClient(app)
-    headers = {"Authorization": f"Bearer {_jwt('rm-6')}"}
-    skills = [{"skill": f"Skill {i}", "current_level": 40, "target_level": 85} for i in range(20)]
-
-    r1 = client.post("/roadmap/generate", headers=headers, json={"target_role": "Backend Engineer", "weeks": 2, "skills": skills})
-    assert r1.status_code == 201
-    task_id = r1.json()["weeks"][0]["tasks"][0]["id"]
-
-    patched = client.patch("/roadmap", headers=headers, json={"item_id": task_id, "completed": True})
-    assert patched.status_code == 200 and patched.json()["progress_percentage"] > 0
-
-    r2 = client.post("/roadmap/generate", headers=headers, json={"target_role": "Staff Engineer", "weeks": 3, "skills": skills})
-    assert r2.status_code == 201
-    active = [row for row in fake_db.tables["roadmaps"] if row["status"] == "active"]
-    archived = [row for row in fake_db.tables["roadmaps"] if row["status"] == "archived"]
-    assert len(active) == 1 and len(archived) == 1
 
 
 # ─── TC-SEC-01..02 ───────────────────────────────────────────────────────────
@@ -812,7 +809,6 @@ def test_additional_service_helpers_and_legacy_routes_coverage(monkeypatch):
             "technologies": [],
             "resume_analysis": [],
             "linkedin_analysis": [],
-            "roadmaps": [],
             "ai_logs": [],
             "subjects": [],
             "topics": [],
@@ -827,6 +823,7 @@ def test_additional_service_helpers_and_legacy_routes_coverage(monkeypatch):
     monkeypatch.setattr(gs_mod.gemini_service, "_call_gemini", lambda *_a, **_kw: (_ for _ in ()).throw(Exception("offline")))
 
     client = TestClient(app)
+    assert client.get("/roadmap").status_code == 404
     headers = {"Authorization": f"Bearer {_jwt('cov-user')}"}
 
     sess = client.post(
@@ -850,7 +847,7 @@ def test_additional_service_helpers_and_legacy_routes_coverage(monkeypatch):
     assert client.get("/projects/3", headers=headers).status_code == 200
     assert client.get("/dashboard/metrics", headers=headers).status_code == 200
 
-    # Extra coverage for auth me/change-password, reports list, and gemini fallback paths
+    # Extra coverage for auth me/change-password, reports list, and Gemini failure paths
     fake_db.tables["users"] = [
         {"id": "cov-user", "email": "cov-user@example.com", "full_name": "Cov User", "role": "user", "is_verified": True}
     ]
@@ -862,7 +859,13 @@ def test_additional_service_helpers_and_legacy_routes_coverage(monkeypatch):
     ).status_code == 200
     assert len(client.get("/reports", headers=headers).json()) == 0
     assert client.get("/settings/export", headers=headers).status_code == 200
-    gs_mod.gemini_service.evaluate_answer(question="Explain ACID", answer="Atomicity, Consistency, Isolation, Durability.", difficulty="Medium")
+    with pytest.raises(HTTPException) as evaluation_error:
+        gs_mod.gemini_service.evaluate_answer(
+            question="Explain ACID",
+            answer="Atomicity, Consistency, Isolation, Durability.",
+            difficulty="Medium",
+        )
+    assert evaluation_error.value.status_code == 502
     gs_mod.gemini_service.generate_questions(job_role="Engineer", domain="APIs", skills=["Python"], difficulty="Easy", number_of_questions=2, category="HR")
     gs_mod.gemini_service.generate_interview_report(
         interview_type="Technical",

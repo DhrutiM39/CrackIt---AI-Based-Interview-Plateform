@@ -618,9 +618,11 @@ export interface DashboardMetrics {
   goals_completed: number;
   total_goals: number;
 
-  weekly_activity: { day: string; topics: number; mock: number }[];
-  monthly_progress: { week: string; progress: number; target: number }[];
-  skills_growth: { month: string; DSA: number; System: number; OOP: number; SQL: number }[];
+  daily_goals: { id: string; label: string; completed: number; target: number }[];
+  line_chart: { period: string; questions: number; interviews: number }[];
+  bar_chart: { name: string; progress: number; color: string; kind: string }[];
+  pie_chart: { name: string; value: number; color: string }[];
+  radar_chart: { metric: string; score: number }[];
   recent_activity: { id: string; type: string; label: string; time: string; color: string }[];
 
   subject_completion: { id: number; name: string; progress: number; color: string }[];
@@ -637,7 +639,7 @@ export const dashboardApi = {
     api.get<DashboardMetrics>(range ? `/dashboard/metrics?range=${encodeURIComponent(range)}` : "/dashboard/metrics"),
 };
 
-// ─── LinkedIn, Project, Roadmap, Notifications, Profile & Settings APIs ────────
+// ─── LinkedIn, Project, Notifications, Profile & Settings APIs ────────────────
 export interface LinkedInAnalyzePayload {
   headline?: string;
   about?: string;
@@ -750,72 +752,6 @@ export const projectsApi = {
   getById: (id: string | number) => api.get<ProjectRecordDetail>(`/projects/${id}`),
 };
 
-export interface RoadmapSkillAssessment {
-  skill: string;
-  current_level: number;
-  target_level?: number;
-}
-
-export interface RoadmapGapItem {
-  skill: string;
-  current_level: number;
-  target_level: number;
-  gap: number;
-  priority: "High" | "Medium" | "Low";
-}
-
-export interface RoadmapTaskItem {
-  id: string;
-  title: string;
-  skill: string;
-  estimated_hours: number;
-}
-
-export interface RoadmapWeekItem {
-  week: number;
-  focus: string;
-  goals: string[];
-  tasks: RoadmapTaskItem[];
-}
-
-export interface RoadmapData {
-  id: number;
-  user_id: string;
-  roadmap_title: string;
-  target_role: string;
-  status: "active" | "archived";
-  progress_percentage: number;
-  skill_gaps: RoadmapGapItem[];
-  weeks: RoadmapWeekItem[];
-  completed_items: string[];
-  fallback_used: boolean;
-  created_at?: string | null;
-}
-
-export interface RoadmapGeneratePayload {
-  target_role: string;
-  weeks?: number;
-  skills: RoadmapSkillAssessment[];
-  regenerate?: boolean;
-}
-
-export interface RoadmapPatchPayload {
-  roadmap_title?: string;
-  weeks?: RoadmapWeekItem[];
-  item_id?: string;
-  completed?: boolean;
-}
-
-export const roadmapApi = {
-  generate: (payload: RoadmapGeneratePayload) =>
-    api.post<RoadmapData>("/roadmap/generate", { body: payload }),
-  getActive: () => api.get<RoadmapData>("/roadmap"),
-  history: (pagination?: PaginationQuery) =>
-    api.get<RoadmapData[]>(`/roadmap/history${buildQuery(pagination)}`),
-  patch: (payload: RoadmapPatchPayload) =>
-    api.patch<RoadmapData>("/roadmap", { body: payload }),
-};
-
 export interface NotificationItem {
   id: number;
   notification_type: string;
@@ -884,7 +820,6 @@ export interface UserDataExport {
   linkedin_analyses: LinkedInAnalysisSummaryItem[];
   projects: ProjectSummaryItem[];
   interview_sessions: InterviewSessionRecord[];
-  roadmaps: RoadmapData[];
   notifications: NotificationItem[];
 }
 

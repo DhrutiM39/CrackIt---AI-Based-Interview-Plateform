@@ -58,7 +58,6 @@ vi.mock("../lib/api", () => ({
   authApi: { forgotPassword: vi.fn(), resetPassword: vi.fn(), changePassword: vi.fn() },
   adminApi: { getAuditLogs: vi.fn().mockResolvedValue([]), cleanupLinkedInRetention: vi.fn() },
   dashboardApi: mockDashboardApi,
-  roadmapApi: { getActive: vi.fn().mockResolvedValue(null), generate: vi.fn(), patch: vi.fn(), history: vi.fn().mockResolvedValue([]) },
   subjectsApi: { getAll: vi.fn().mockResolvedValue([]), getDetail: vi.fn(), getQuestions: vi.fn().mockResolvedValue([]), submitAnswer: vi.fn(), getBookmarks: vi.fn().mockResolvedValue([]), addBookmark: vi.fn(), removeBookmark: vi.fn() },
   domainsApi: { getAll: vi.fn().mockResolvedValue([]), getDetail: vi.fn(), markExplored: vi.fn(), getQuestions: vi.fn().mockResolvedValue([]), submitAnswer: vi.fn() },
   linkedinApi: { analyze: vi.fn(), getHistory: vi.fn().mockResolvedValue([]), getById: vi.fn(), downloadPdf: vi.fn() },
@@ -110,9 +109,11 @@ describe("Batch 6 Vitest — Search/Filter, Auth Guards & API Error States", () 
       average_interview_score: 80,
       goals_completed: 2,
       total_goals: 5,
-      weekly_activity: [],
-      monthly_progress: [],
-      skills_growth: [],
+      daily_goals: [],
+      line_chart: [],
+      bar_chart: [],
+      pie_chart: [],
+      radar_chart: [],
       recent_activity: [],
       subject_completion: [],
       domain_completion: [],
@@ -149,9 +150,11 @@ describe("Batch 6 Vitest — Search/Filter, Auth Guards & API Error States", () 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     const topSearch = screen.getByPlaceholderText("Search subjects, domains, pages...");
     fireEvent.change(topSearch, { target: { value: "Roadmap" } });
-    expect(screen.getByText("Page")).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByText("Page")).toBeNull();
+    fireEvent.change(topSearch, { target: { value: "Settings" } });
+    expect(screen.getByText("Account")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByText("Account")).toBeNull();
     appView.unmount();
   });
 
@@ -160,25 +163,25 @@ describe("Batch 6 Vitest — Search/Filter, Auth Guards & API Error States", () 
     mockAuthState.isAuthenticated = false;
     mockAuthState.user = null;
     const unauth = render(
-      <MemoryRouter initialEntries={["/roadmap"]}>
+      <MemoryRouter initialEntries={["/settings"]}>
         <Routes>
           <Route path="/login" element={<LoginProbe />} />
-          <Route path="/roadmap" element={<ProtectedRoute><div>Secret Roadmap</div></ProtectedRoute>} />
+          <Route path="/settings" element={<ProtectedRoute><div>Secret Settings</div></ProtectedRoute>} />
         </Routes>
       </MemoryRouter>,
     );
-    expect(screen.getByTestId("login-probe")).toHaveTextContent("login:/roadmap");
-    expect(screen.queryByText("Secret Roadmap")).toBeNull();
+    expect(screen.getByTestId("login-probe")).toHaveTextContent("login:/settings");
+    expect(screen.queryByText("Secret Settings")).toBeNull();
     unauth.unmount();
 
     // 2. Loading state blocks premature render
     mockAuthState.loading = true;
     const loadingView = render(
-      <MemoryRouter initialEntries={["/roadmap"]}>
-        <ProtectedRoute><div>Secret Roadmap</div></ProtectedRoute>
+      <MemoryRouter initialEntries={["/settings"]}>
+        <ProtectedRoute><div>Secret Settings</div></ProtectedRoute>
       </MemoryRouter>,
     );
-    expect(screen.queryByText("Secret Roadmap")).toBeNull();
+    expect(screen.queryByText("Secret Settings")).toBeNull();
     loadingView.unmount();
 
     // 3. RequireVerified blocks unverified users & triggers refreshUser

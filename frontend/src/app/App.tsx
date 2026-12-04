@@ -3,8 +3,8 @@ import { Routes, Route, Navigate, Link, useNavigate, useLocation } from "react-r
 import {
   ArrowRight, Bell, BookOpen, ChevronDown, ChevronLeft, ChevronRight,
   ClipboardList, FileText, Flame, FolderOpen, GraduationCap, Home,
-  Linkedin, Loader2, Lock, Map, Menu, Mic, Search, Settings, Shield,
-  Sparkles, Target, User, X, Check,
+  Linkedin, Loader2, Lock, Menu, Mic, Search, Settings, Shield,
+  Sparkles, Map, Target, User, X, Check,
 } from "lucide-react";
 import { useAuth } from "./AuthContext";
 import { ProtectedRoute, RequireVerified, RequireAdmin } from "./components/RouteGuards";
@@ -17,7 +17,6 @@ const LandingPage = lazy(() => import("./pages/LandingPage"));
 const LoginPage = lazy(() => import("./pages/LoginPage"));
 const SignupPage = lazy(() => import("./pages/SignupPage"));
 const InfoPage = lazy(() => import("./pages/InfoPage"));
-const RoadmapPage = lazy(() => import("./pages/RoadmapPage"));
 const AdminConsolePage = lazy(() => import("./pages/AdminConsolePage"));
 const ProgressDashboardPage = lazy(() => import("./pages/DashboardPage"));
 const ResumeAnalyzerPage = lazy(() => import("./pages/ResumeAnalyzerPage"));
@@ -51,7 +50,6 @@ const NAV = [
   { id: "domains", path: "/domains", label: "Domain Prep", icon: GraduationCap },
   { id: "interview", path: "/interview", label: "Mock Interview", icon: Mic },
   { id: "reports", path: "/reports", label: "Reports", icon: ClipboardList },
-  { id: "roadmap", path: "/roadmap", label: "Roadmap", icon: Map },
 ];
 
 const NAV2 = [
@@ -685,7 +683,6 @@ export default function App() {
           <Route path="/interview" element={appShell(<RequireVerified><MockInterviewPage onFinish={(reportId) => { setActiveReportId(reportId); navigate(reportId ? `/reports/${reportId}` : "/reports"); }} /></RequireVerified>)} />
           <Route path="/reports" element={appShell(<RequireVerified><ReportsRouteWrapper fallbackReportId={activeReportId} onRetake={() => navigate("/interview")} /></RequireVerified>)} />
           <Route path="/reports/:id" element={appShell(<RequireVerified><ReportsRouteWrapper fallbackReportId={activeReportId} onRetake={() => navigate("/interview")} /></RequireVerified>)} />
-          <Route path="/roadmap" element={appShell(<RequireVerified><RoadmapPage /></RequireVerified>)} />
           <Route path="/profile" element={appShell(<ProfilePage />)} />
           <Route path="/settings" element={appShell(<SettingsPage />)} />
           <Route path="/notifications" element={appShell(<NotificationsPage />)} />

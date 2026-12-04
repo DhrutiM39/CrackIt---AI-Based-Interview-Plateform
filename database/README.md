@@ -8,4 +8,4 @@ Run the SQL scripts in the Supabase SQL Editor (or `psql`) in this exact canonic
 4. `database/indexes.sql` — Performance and composite list indexes (`user_id`, timestamp `DESC`).
 5. `database/seed.sql` — Idempotent seed data (`subjects`, `topics`, `questions`, `domains`, `domain_topics`, `domain_questions`, `tags`).
 
-All scripts use `IF NOT EXISTS`, `CREATE OR REPLACE`, and `ON CONFLICT DO NOTHING` so they are safe to re-run without deleting user data.
+The removal migration drops the standalone Roadmap tables and their stored data. Apply it only when you intend to permanently delete those records. Other scripts use `IF NOT EXISTS`, `CREATE OR REPLACE`, and `ON CONFLICT DO NOTHING` so they are safe to re-run without deleting user data.

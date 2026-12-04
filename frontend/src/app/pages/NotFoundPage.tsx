@@ -1,7 +1,7 @@
 import { useNavigate } from "react-router";
 import { C, withAlpha } from "../shared/uiPrimitives";
 import {
-  Mic, BookOpen, Map,
+  Mic, BookOpen,
   User, Home, ChevronLeft, AlertTriangle,
 } from "lucide-react";
 
@@ -128,7 +128,6 @@ function NotFoundPage({ onHome }: { onHome: () => void }) {
           {[
             { icon: <Home size={12} />, label: "Dashboard", path: "/dashboard", color: C.purple },
             { icon: <Mic size={12} />, label: "Mock Interview", path: "/interview", color: C.cyan },
-            { icon: <Map size={12} />, label: "Roadmap", path: "/roadmap", color: C.green },
             { icon: <BookOpen size={12} />, label: "Subject Prep", path: "/subjects", color: C.pink },
             { icon: <User size={12} />, label: "Profile", path: "/profile", color: C.indigo },
           ].map(s => (

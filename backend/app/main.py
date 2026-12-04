@@ -16,7 +16,6 @@ from app.api.profile import router as profile_router
 from app.api.projects import router as projects_router
 from app.api.reports import evaluation_router, router as reports_router
 from app.api.resume import router as resume_router
-from app.api.roadmap import router as roadmap_router
 from app.api.settings import router as settings_router
 from app.api.subjects import router as subjects_router
 from app.core.config import CORS_ORIGINS
@@ -78,7 +77,6 @@ app.include_router(interviews_router)
 app.include_router(ai_router)
 app.include_router(reports_router)
 app.include_router(evaluation_router)
-app.include_router(roadmap_router)
 app.include_router(dashboard_router)
 app.include_router(subjects_router)
 app.include_router(domains_router)

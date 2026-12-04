@@ -37,6 +37,7 @@ class InterviewSessionResponse(BaseModel):
     target_role: Optional[str]
     difficulty: Optional[str]
     status: Optional[str]
+    duration_minutes: Optional[int] = None
     started_at: Optional[datetime]
     ended_at: Optional[datetime]
 

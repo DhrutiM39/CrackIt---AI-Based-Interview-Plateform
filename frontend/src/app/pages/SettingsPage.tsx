@@ -295,7 +295,7 @@ function SettingsPage() {
             <Card className="p-5">
               <SecHead icon={<Download size={16} />} title="Data Management" />
               <div className="flex items-center justify-between p-4 rounded-xl" style={{ background: C.surface, border: `1px solid ${C.border}` }}>
-                <div><div className="text-sm font-medium text-white">Export My Data (JSON)</div><div className="text-xs" style={{ color: C.muted }}>Download profile, analyses, interviews, roadmaps, and notifications</div></div>
+                <div><div className="text-sm font-medium text-white">Export My Data (JSON)</div><div className="text-xs" style={{ color: C.muted }}>Download profile, analyses, interviews, and notifications</div></div>
                 <button type="button" onClick={() => void handleExportMyData()} className="px-4 py-2 rounded-xl text-xs font-semibold" style={{ background: `${withAlpha(C.cyan, "12")}`, color: C.cyan, border: `1px solid ${withAlpha(C.cyan, "30")}` }}>
                   Export
                 </button>

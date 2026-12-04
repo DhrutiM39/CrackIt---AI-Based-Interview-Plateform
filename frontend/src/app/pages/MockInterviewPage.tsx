@@ -5,7 +5,7 @@ import {
   Brain, Check, ArrowRight,
   Mic, Award, Sparkles,
   FileText,
-  User, Zap, Eye, CheckCircle2, Lightbulb, BarChart2,
+  User, CheckCircle2, Lightbulb, BarChart2,
   XCircle, AlertTriangle, BookMarked,
   Play, Clock, Terminal, Loader2,
 } from "lucide-react";
@@ -508,7 +508,6 @@ function CodingChallengePanel() {
 function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) => void }) {
   const [speaking, setSpeaking] = useState(false);
   const [micOn, setMicOn] = useState(false);
-  const [camOn, setCamOn] = useState(true);
   const [qIndex, setQIndex] = useState(0);
   const [aiQuestions, setAiQuestions] = useState<any[]>([]);
   const [showFollow, setShowFollow] = useState(false);
@@ -528,9 +527,8 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
   const countdownDisplay = `${countdownMm}:${countdownSs}`;
   const autoEndedRef = useRef(false);
   const chatRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
   const recognitionRef = useRef<any>(null);
+  const processedSpeechResultsRef = useRef(0);
   const [ttsEnabled] = useState(true);
 
   // Text-To-Speech helper
@@ -551,32 +549,6 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
     }
   };
 
-  // Webcam stream effect
-  useEffect(() => {
-    if (camOn && typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
-      navigator.mediaDevices.getUserMedia({ video: true, audio: false })
-        .then(stream => {
-          mediaStreamRef.current = stream;
-          if (videoRef.current) {
-            videoRef.current.srcObject = stream;
-          }
-        })
-        .catch(() => {
-          // Graceful fallback to avatar when permission denied
-        });
-    } else {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach(t => t.stop());
-        mediaStreamRef.current = null;
-      }
-    }
-    return () => {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      }
-    };
-  }, [camOn]);
-
   // Speech-To-Text (Web Speech API)
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -586,16 +558,24 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
     if (micOn) {
       try {
         const recognition = new SpeechRecognition();
+        processedSpeechResultsRef.current = 0;
         recognition.continuous = true;
         recognition.interimResults = true;
         recognition.lang = "en-US";
-        recognition.onresult = (event: any) => {
-          let transcript = "";
-          for (let i = event.resultIndex; i < event.results.length; i++) {
-            transcript += event.results[i][0].transcript;
+        recognition.onresult = (event: {
+          results: Array<{ 0: { transcript: string }; isFinal: boolean }>;
+        }) => {
+          const finalizedTranscripts: string[] = [];
+          while (processedSpeechResultsRef.current < event.results.length) {
+            const result = event.results[processedSpeechResultsRef.current];
+            if (!result.isFinal) break;
+            const transcript = result[0]?.transcript?.trim();
+            if (transcript) finalizedTranscripts.push(transcript);
+            processedSpeechResultsRef.current += 1;
           }
-          if (transcript.trim()) {
-            setInputMsg(prev => (prev ? prev + " " + transcript.trim() : transcript.trim()));
+          if (finalizedTranscripts.length > 0) {
+            const transcript = finalizedTranscripts.join(" ");
+            setInputMsg(prev => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
           }
         };
         recognition.onerror = () => setMicOn(false);
@@ -624,6 +604,7 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
   const [saving, setSaving] = useState(false);
   const [submittingAnswer, setSubmittingAnswer] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [evaluationError, setEvaluationError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(true);
   const [startError, setStartError] = useState<string | null>(null);
 
@@ -709,17 +690,32 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
   const currentQ = aiQuestions[qIndex] ?? { question_text: "Preparing your interview questions...", question_type: "Technical" };
   const [totalQuestions, setTotalQuestions] = useState(5);
   const typeInfo = INTERVIEW_TYPES.find(t => t.id === cfg.type) || INTERVIEW_TYPES[1];
+  const evaluatedScores = Object.values(evalHistory)
+    .map(evaluation => Number(evaluation?.overall_score))
+    .filter(score => Number.isFinite(score));
+  const averageScore = evaluatedScores.length
+    ? Math.round(evaluatedScores.reduce((total, score) => total + score, 0) / evaluatedScores.length)
+    : null;
+  const sessionStatus = sessionIdRef.current === 0
+    ? "PRACTICE"
+    : sessionIdRef.current
+      ? "LIVE"
+      : "CONNECTING";
+  const sessionStatusColor = sessionStatus === "PRACTICE"
+    ? C.amber
+    : sessionStatus === "LIVE"
+      ? C.red
+      : C.cyan;
 
   const sendMsg = async () => {
     if (!inputMsg.trim() || submittingAnswer) return;
-    const text = inputMsg;
-    setMessages(m => [...m, { role: "user", text }]);
+    const text = inputMsg.trim();
     setInputMsg("");
+    setEvaluationError(null);
     const sessionId = sessionIdRef.current;
     const currentQuestion = aiQuestions[qIndex];
     const questionId = currentQuestion?.id;
     setSubmittingAnswer(true);
-    setSpeaking(true);
     try {
       if (sessionId && questionId) {
         const result = await interviewsApi.answer({ session_id: sessionId, question_id: questionId, answer_text: text });
@@ -728,6 +724,7 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
         setShowReviewModal(true);
         setMessages(m => [
           ...m,
+          { role: "user", text },
           { role: "ai", text: `AI Feedback (Score: ${result.evaluation.overall_score}/100): ${result.evaluation.feedback_summary}` }
         ]);
         if (result.next_question) {
@@ -737,49 +734,18 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
           });
         }
       } else {
-        // Fallback practice mode review
-        const words = text.split(" ").length;
-        const score = Math.min(92, Math.max(60, 65 + Math.round(words * 0.4)));
-        const mockEval = {
-          overall_score: score,
-          rubric: {
-            technical_correctness: score,
-            relevance: Math.min(95, score + 4),
-            completeness: Math.max(60, score - 5),
-            clarity_structure: Math.min(90, score + 2),
-          },
-          strengths: [
-            "Addressed the core subject of the question directly.",
-            "Demonstrated clear technical vocabulary and structured communication.",
-          ],
-          missing_points: [
-            "Consider mentioning edge cases and measurable performance impacts.",
-            "Highlighting production trade-offs makes your answer even more compelling.",
-          ],
-          improvement_suggestions: [
-            "Use concrete metrics and examples from past engineering projects.",
-            "Proactively discuss alternatives and explain why this architecture is best.",
-          ],
-          improved_answer_outline: [
-            "1. High-level summary of the solution and trade-offs.",
-            "2. Step-by-step breakdown of execution and mechanisms.",
-            "3. Tangible business outcome or performance benchmark.",
-          ],
-          feedback_summary: `Solid and articulate response (Score: ${score}/100). Clear communication; adding explicit trade-offs will make it top tier.`,
-        };
-        setLatestEvaluation(mockEval);
-        setEvalHistory(h => ({ ...h, [qIndex]: mockEval }));
-        setShowReviewModal(true);
-        setMessages(m => [
-          ...m,
-          { role: "ai", text: `AI Feedback (Score: ${score}/100): ${mockEval.feedback_summary}` }
-        ]);
+        setMessages(m => [...m, { role: "user", text }]);
+        setEvaluationError("Practice Mode has no AI evaluation. This answer was not scored or saved.");
       }
-    } catch (err: any) {
-      setSaveError(err?.message ?? "Answer evaluation failed.");
+    } catch (err: unknown) {
+      setInputMsg(text);
+      setEvaluationError(
+        err instanceof Error
+          ? `AI feedback could not be generated. Your answer is ready to retry. ${err.message}`
+          : "AI feedback could not be generated. Your answer is ready to retry.",
+      );
     } finally {
       setSubmittingAnswer(false);
-      setSpeaking(false);
     }
   };
 
@@ -926,17 +892,17 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
       {sessionIdRef.current === 0 && !isStarting && (
         <div className="mx-6 mt-3 px-3 py-2 rounded-xl text-xs"
           style={{ background: "rgba(198,165,116,.14)", border: "1px solid rgba(198,165,116,.35)", color: C.amber }}>
-          Practice Mode (Simulated offline session — answers are scored locally and not saved to backend).
+          Practice Mode — curated questions only. Answers are not saved, and AI feedback is unavailable while the interview service is offline.
         </div>
       )}
       {/* Live header strip */}
       <div className="flex items-center gap-3 px-6 py-3 flex-shrink-0"
         style={{ background: "rgba(17,24,39,.97)", borderBottom: `1px solid ${C.border}`, backdropFilter: "blur(12px)" }}>
-        {/* Live badge */}
+        {/* Session status */}
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg"
-          style={{ background: "rgba(239,68,68,.12)", border: "1px solid rgba(239,68,68,.35)" }}>
-          <div className="w-2 h-2 rounded-full animate-pulse" style={{ background: C.red }} />
-          <span className="text-xs font-black tracking-widest" style={{ color: C.red }}>LIVE</span>
+          style={{ background: withAlpha(sessionStatusColor, "1F"), border: `1px solid ${withAlpha(sessionStatusColor, "59")}` }}>
+          <div className="w-2 h-2 rounded-full" style={{ background: sessionStatusColor }} />
+          <span className="text-xs font-black tracking-widest" style={{ color: sessionStatusColor }}>{sessionStatus}</span>
         </div>
         {/* Countdown Timer */}
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg"
@@ -979,7 +945,7 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
           <>
             {/* Main content */}
             <div className="flex-1 overflow-y-auto p-5 space-y-4" style={{ scrollbarWidth: "none" }}>
-              {/* AI + Camera row */}
+              {/* AI + audio row */}
               <div className="grid grid-cols-2 gap-4">
                 {/* AI Avatar panel */}
                 <Card className="p-5 flex flex-col items-center gap-3"
@@ -1018,38 +984,23 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
                   </div>
                 </Card>
 
-                {/* Camera panel */}
+                {/* Candidate audio panel */}
                 <Card className="p-5 flex flex-col items-center gap-3" style={{ background: C.surface }}>
-                  <div className="w-full rounded-xl flex items-center justify-center relative overflow-hidden"
+                  <div className="w-full rounded-xl flex flex-col items-center justify-center gap-2"
                     style={{ height: 112, background: "linear-gradient(135deg,#0D1117,#1C2433)", border: `1px solid ${C.border}` }}>
-                    {camOn ? (
-                      <>
-                        <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover rounded-xl" />
-                        <div className="absolute top-2 right-2 flex items-center gap-1 px-2 py-0.5 rounded-md"
-                          style={{ background: "rgba(52,211,153,.12)", border: "1px solid rgba(52,211,153,.3)" }}>
-                          <div className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: C.green }} />
-                          <span className="text-xs font-bold" style={{ color: C.green }}>Live</span>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="flex flex-col items-center gap-2">
-                        <Eye size={22} style={{ color: C.muted }} />
-                        <span className="text-xs" style={{ color: C.muted }}>Camera Off</span>
-                      </div>
-                    )}
+                    <div className="w-12 h-12 rounded-full flex items-center justify-center"
+                      style={{ background: "rgba(34,211,238,.12)", border: "1px solid rgba(34,211,238,.25)" }}>
+                      <User size={22} style={{ color: C.cyan }} />
+                    </div>
+                    <span className="text-xs" style={{ color: C.muted }}>Audio-only interview</span>
                   </div>
                   <div className="text-sm font-bold text-white">Candidate</div>
                   <Waveform active={micOn} bars={22} />
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center">
                     <button onClick={() => setMicOn(!micOn)}
                       className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium transition-all"
                       style={{ background: micOn ? "rgba(52,211,153,.15)" : "rgba(239,68,68,.12)", border: `1px solid ${micOn ? C.green + "50" : C.red + "40"}`, color: micOn ? C.green : C.red }}>
                       <Mic size={13} />{micOn ? "Listening (Click to Mute)" : "Enable Voice Mic"}
-                    </button>
-                    <button onClick={() => setCamOn(!camOn)}
-                      className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium transition-all"
-                      style={{ background: camOn ? "rgba(34,211,238,.1)" : "rgba(239,68,68,.12)", border: `1px solid ${camOn ? C.cyan + "40" : C.red + "40"}`, color: camOn ? C.cyan : C.red }}>
-                      <Eye size={13} />{camOn ? "Hide" : "Show"}
                     </button>
                   </div>
                 </Card>
@@ -1129,7 +1080,7 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
                             {latestEvaluation.overall_score} / 100
                           </span>
                         </div>
-                        <div className="text-xs" style={{ color: C.muted }}>Instant hiring rubric feedback on your answer</div>
+                        <div className="text-xs" style={{ color: C.muted }}>AI feedback grounded in your response to this question</div>
                       </div>
                     </div>
                     <button onClick={() => setShowReviewModal(v => !v)}
@@ -1249,8 +1200,17 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
                     </div>
                   ))}
                 </div>
+                {evaluationError && (
+                  <div role="alert" className="mt-3 p-2.5 rounded-xl text-xs"
+                    style={{ background: "rgba(245,158,11,.1)", border: "1px solid rgba(245,158,11,.3)", color: C.amber }}>
+                    {evaluationError}
+                  </div>
+                )}
                 <div className="flex gap-2 mt-3">
-                  <input value={inputMsg} onChange={e => setInputMsg(e.target.value)}
+                  <input value={inputMsg} onChange={e => {
+                    setInputMsg(e.target.value);
+                    setEvaluationError(null);
+                  }}
                     onKeyDown={e => e.key === "Enter" && sendMsg()}
                     placeholder="Type your answer, or speak using the microphone…"
                     className="flex-1 px-3 py-2 rounded-xl text-xs outline-none"
@@ -1263,7 +1223,7 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
                   <button onClick={sendMsg} disabled={submittingAnswer || !inputMsg.trim()}
                     className="px-4 py-2 rounded-xl text-xs font-semibold text-white flex items-center gap-1.5 flex-shrink-0"
                     style={{ background: submittingAnswer || !inputMsg.trim() ? C.border : C.grad, cursor: submittingAnswer || !inputMsg.trim() ? "not-allowed" : "pointer" }}>
-                    <ArrowRight size={12} /> {submittingAnswer ? "Evaluating..." : "Send"}
+                    <ArrowRight size={12} /> {submittingAnswer ? "Evaluating..." : evaluationError && inputMsg.trim() ? "Retry" : "Send"}
                   </button>
                 </div>
               </Card>
@@ -1354,7 +1314,7 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
                     { tip: "Use the STAR method for behavioural answers", icon: "⭐" },
                     { tip: "Think out loud - process matters as much as the answer", icon: "THINK" },
                     { tip: "Ask clarifying questions before jumping in", icon: "❓" },
-                    { tip: "Keep eye contact with the camera", icon: "FOCUS" },
+                    { tip: "Speak clearly and take a moment to structure your answer", icon: "VOICE" },
                   ].map((t, i) => (
                     <div key={i} className="flex items-start gap-2.5 p-2.5 rounded-xl"
                       style={{ background: "rgba(168,85,247,.06)", border: "1px solid rgba(168,85,247,.14)" }}>
@@ -1365,62 +1325,16 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
                 </div>
               </Card>
 
-              {/* Confidence Meter */}
-              <Card className="p-4">
-                <SecHead icon={<Zap size={14} />} title="Live Confidence" sub="AI-detected real-time signals" />
-                <div className="space-y-3">
-                  {[
-                    { label: "Clarity", value: 78, color: C.purple },
-                    { label: "Confidence", value: 65, color: C.cyan },
-                    { label: "Pace", value: 82, color: C.green },
-                    { label: "Engagement", value: 71, color: C.amber },
-                  ].map(m => (
-                    <div key={m.label}>
-                      <div className="flex justify-between text-xs mb-1">
-                        <span style={{ color: C.muted }}>{m.label}</span>
-                        <span className="font-bold" style={{ color: m.color }}>{m.value}%</span>
-                      </div>
-                      <div className="h-1.5 rounded-full overflow-hidden" style={{ background: C.border }}>
-                        <div className="h-full rounded-full" style={{ width: `${m.value}%`, background: m.color, boxShadow: `0 0 6px ${withAlpha(m.color, "60")}` }} />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-
-              {/* Speaking Speed */}
+              {/* Session metrics from completed AI evaluations */}
               <Card className="p-4">
                 <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-bold text-white">Speaking Speed</span>
-                  <span className="text-xs font-black" style={{ color: C.cyan }}>142 wpm</span>
-                </div>
-                <div className="relative h-3 rounded-full mb-2" style={{ background: C.border }}>
-                  <div className="absolute inset-y-0 left-[30%] right-[30%] rounded-full opacity-20"
-                    style={{ background: C.green }} />
-                  <div className="h-full rounded-full transition-all"
-                    style={{ width: "56%", background: `linear-gradient(90deg,${C.green},${C.cyan})` }} />
-                  <div className="absolute top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full border-2 border-white shadow"
-                    style={{ left: "54%", background: C.cyan }} />
-                </div>
-                <div className="flex justify-between text-xs mt-1" style={{ color: C.muted }}>
-                  <span>60</span>
-                  <span style={{ color: C.green }}>Ideal: 120–160 wpm</span>
-                  <span>200</span>
-                </div>
-              </Card>
-
-              {/* Time remaining + quick stats */}
-              <Card className="p-4">
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-bold text-white">Session Stats</span>
-                  <span className="text-xs font-mono font-black" style={{ color: C.cyan }}>{timer.display}</span>
+                  <span className="text-xs font-bold text-white">Session Summary</span>
+                  <span className="text-xs font-mono font-black" style={{ color: C.cyan }}>{timer.display} elapsed</span>
                 </div>
                 <div className="space-y-0">
                   {[
-                    { label: "Questions Done", value: `${qIndex}/${totalQuestions}`, color: C.purple },
-                    { label: "Avg Response Time", value: "1m 42s", color: C.green },
-                    { label: "Filler Words", value: "8 detected", color: C.amber },
-                    { label: "AI Score (so far)", value: "74%", color: C.cyan },
+                    { label: "Answers evaluated", value: `${evaluatedScores.length}/${totalQuestions}`, color: C.purple },
+                    { label: "Average AI score", value: averageScore === null ? "Not scored" : `${averageScore}%`, color: C.cyan },
                   ].map(s => (
                     <div key={s.label} className="flex justify-between items-center py-2 border-b last:border-b-0"
                       style={{ borderColor: C.border }}>

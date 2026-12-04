@@ -16,7 +16,7 @@ google-api-core
 google-api-python-client
 google-auth
 google-auth-httplib2
-google-genai==3.7.0
+google-generativeai==0.8.6
 googleapis-common-protos==1.75.0
 grpcio
 grpcio-status

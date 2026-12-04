@@ -205,10 +205,7 @@ async function installApiMocks(page: Page) {
         body: JSON.stringify({ id: 1, theme: "dark", language: "en", email_notifications: true, push_notifications: true }),
       });
     }
-    if (p === "/roadmap") {
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(null) });
-    }
-    if (p === "/roadmap/history" || p === "/notifications" || p === "/subjects" || p === "/domains" || p === "/linkedin/analyses" || p === "/projects/analyses" || p === "/interview/history") {
+    if (p === "/notifications" || p === "/subjects" || p === "/domains" || p === "/linkedin/analyses" || p === "/projects/analyses" || p === "/interview/history") {
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([]) });
     }
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({}) });
@@ -293,6 +290,9 @@ test.describe("CrackIt E2E Suite", () => {
     for (const r of routesToCheck) {
       await page.goto(r);
       await expect(page.locator("body")).not.toBeEmpty();
+      if (r === "/roadmap") {
+        await expect(page.getByText("Page Not Found")).toBeVisible();
+      }
       const hashAnchors = await page.locator('a[href="#"]').count();
       expect(hashAnchors).toBe(0);
     }

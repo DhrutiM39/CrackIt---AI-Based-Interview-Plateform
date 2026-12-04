@@ -72,14 +72,13 @@ Run inside a transaction simulating two distinct Supabase JWT identities (`User 
 BEGIN;
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claims', '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated"}', true);
--- Insert owned row as User A into resume_analysis, projects, linkedin_analysis, interview_sessions, roadmaps, notifications
+-- Insert owned row as User A into resume_analysis, projects, linkedin_analysis, interview_sessions, notifications
 
 SELECT set_config('request.jwt.claims', '{"sub":"22222222-2222-2222-2222-222222222222","role":"authenticated"}', true);
 SELECT COUNT(*) FROM resume_analysis WHERE user_id = '11111111-1111-1111-1111-111111111111'; -- Expected: 0
 SELECT COUNT(*) FROM projects WHERE user_id = '11111111-1111-1111-1111-111111111111';        -- Expected: 0
 SELECT COUNT(*) FROM linkedin_analysis WHERE user_id = '11111111-1111-1111-1111-111111111111'; -- Expected: 0
 SELECT COUNT(*) FROM interview_reports WHERE user_id = '11111111-1111-1111-1111-111111111111'; -- Expected: 0
-SELECT COUNT(*) FROM roadmaps WHERE user_id = '11111111-1111-1111-1111-111111111111';        -- Expected: 0
 SELECT COUNT(*) FROM notifications WHERE user_id = '11111111-1111-1111-1111-111111111111';   -- Expected: 0
 ROLLBACK;
 ```

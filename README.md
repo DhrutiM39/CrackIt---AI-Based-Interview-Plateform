@@ -16,7 +16,7 @@ This repository contains the Semester 5 project implementation for the AI-Based 
 - Domain-wise preparation for frontend, backend, data science, AI/ML, cybersecurity, cloud, DevOps, and Android.
 - Chat-based AI mock interviews with configurable role, difficulty, category, and duration.
 - Interview reports with scores, strengths, weaknesses, suggestions, and PDF downloads.
-- Personalized roadmaps and dashboard progress summaries.
+- Dashboard progress summaries.
 - Notifications, profile, and application settings.
 
 ## Technology Stack
@@ -108,7 +108,7 @@ SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
 
 JWT_SECRET=replace-with-a-long-random-secret
 JWT_ALGORITHM=HS256
-ACCESS_TOKEN_EXPIRE_MINUTES=10080
+ACCESS_TOKEN_EXPIRE_MINUTES=60
 ENVIRONMENT=development
 
 FRONTEND_URL=http://localhost:5173
@@ -212,7 +212,6 @@ The FastAPI application groups endpoints by feature:
 | Preparation | `/subjects`, `/domains`, `/ai-prep` |
 | Interviews | `/interview/start`, `/interview/{id}/answer`, `/interview/{id}/end` |
 | Reports | `/reports`, `/reports/{id}`, `/reports/{id}/pdf` |
-| Roadmaps | `/roadmap`, `/roadmap/generate` |
 | Dashboard | `/dashboard` and dashboard metrics endpoints |
 | Notifications | `/notifications` |
 

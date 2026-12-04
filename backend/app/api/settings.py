@@ -108,7 +108,7 @@ async def export_user_data(
     request: Request,
     current_user: dict = Depends(get_current_user),
 ):
-    """Export all user-owned profile, analysis, interview, roadmap, and notification records as JSON."""
+    """Export all user-owned profile, analysis, interview, and notification records as JSON."""
     user_id = current_user["sub"]
     profile_res = supabase.table("users").select("id, full_name, email, target_job_role, experience_level, streak_count, role, is_verified, created_at").eq("id", user_id).execute()
     settings_res = supabase.table("user_settings").select("*").eq("user_id", user_id).execute()
@@ -116,8 +116,40 @@ async def export_user_data(
     linkedin_res = supabase.table("linkedin_analysis").select("id, linkedin_url, analysis_score, analyzed_at, ai_suggestions").eq("user_id", user_id).execute()
     projects_res = supabase.table("projects").select("id, project_title, description, github_url, created_at").eq("user_id", user_id).execute()
     interviews_res = supabase.table("interview_sessions").select("*").eq("user_id", user_id).execute()
-    roadmaps_res = supabase.table("roadmaps").select("*").eq("user_id", user_id).execute()
+    session_ids = [row["id"] for row in (interviews_res.data or []) if row.get("id") is not None]
+    reports = []
+    questions = []
+    answers = []
+    if session_ids:
+        reports_res = (
+            supabase.table("interview_reports")
+            .select("*")
+            .in_("session_id", session_ids)
+            .execute()
+        )
+        reports = reports_res.data or []
+        questions_res = (
+            supabase.table("interview_questions")
+            .select("*")
+            .in_("session_id", session_ids)
+            .execute()
+        )
+        questions = questions_res.data or []
+        question_ids = [row["id"] for row in questions if row.get("id") is not None]
+        if question_ids:
+            answers_res = (
+                supabase.table("interview_answers")
+                .select("*")
+                .in_("question_id", question_ids)
+                .execute()
+            )
+            answers = answers_res.data or []
+
     notifications_res = supabase.table("notifications").select("*").eq("user_id", user_id).execute()
+    subject_progress_res = supabase.table("user_subject_progress").select("*").eq("user_id", user_id).execute()
+    question_progress_res = supabase.table("user_question_progress").select("*").eq("user_id", user_id).execute()
+    domain_progress_res = supabase.table("user_domain_progress").select("*").eq("user_id", user_id).execute()
+    domain_question_progress_res = supabase.table("user_domain_question_progress").select("*").eq("user_id", user_id).execute()
 
     log_security_event(
         "user_data_export",
@@ -135,7 +167,15 @@ async def export_user_data(
         "linkedin_analyses": linkedin_res.data or [],
         "projects": projects_res.data or [],
         "interview_sessions": interviews_res.data or [],
-        "roadmaps": roadmaps_res.data or [],
+        "interview_reports": reports,
+        "interview_questions": questions,
+        "interview_answers": answers,
+        "progress": {
+            "subjects": subject_progress_res.data or [],
+            "questions": question_progress_res.data or [],
+            "domains": domain_progress_res.data or [],
+            "domain_questions": domain_question_progress_res.data or [],
+        },
         "notifications": notifications_res.data or [],
     }
 
@@ -156,14 +196,12 @@ async def delete_account(
         resource_id=user_id,
     )
     try:
-        supabase.table("users").delete().eq("id", user_id).execute()
-    except Exception as exc:
-        logger.error("Failed to delete user row %s: %s", user_id, exc)
-        raise HTTPException(status_code=500, detail="Failed to delete account.") from exc
-
-    try:
         supabase.auth.admin.delete_user(user_id)
     except Exception as exc:
-        logger.warning("Auth admin delete_user failed for %s: %s", user_id, exc)
+        logger.warning("Auth admin delete_user failed for %s; account deletion can be retried.", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Account deletion could not be completed. Please retry.",
+        ) from exc
 
     return {"deleted": True, "user_id": user_id}

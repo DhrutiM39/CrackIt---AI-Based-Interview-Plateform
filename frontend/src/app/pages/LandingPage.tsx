@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { ArrowRight, BookOpen, Brain, CheckCircle2, FileText, Map, Mic, Shield } from "lucide-react";
+import { ArrowRight, BookOpen, Brain, CheckCircle2, FileText, Mic, Shield } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import { C, withAlpha } from "../shared/uiPrimitives";
 
@@ -42,7 +42,7 @@ export default function LandingPage() {
             Prepare smarter for technical, HR, and domain interviews.
           </h1>
           <p className="text-base md:text-lg" style={{ color: C.muted }}>
-            Analyze your resume, LinkedIn profile, and codebase, build a personalized 20+ skill learning roadmap, and practice timed AI mock interviews with rubric-backed evaluation reports.
+            Analyze your resume, LinkedIn profile, and codebase, practice subject and domain questions, and take timed AI mock interviews with rubric-backed evaluation reports.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <Link to={isAuthenticated ? "/dashboard" : "/register"} className="px-6 py-3 rounded-xl text-sm font-bold text-white flex items-center gap-2" style={{ background: C.grad }}>
@@ -56,11 +56,10 @@ export default function LandingPage() {
           </div>
         </section>
 
-        <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[
             { icon: <FileText size={18} />, title: "Resume & Profile Audits", desc: "ATS checks, PDF feedback reports, and LinkedIn and project codebase reviews." },
             { icon: <BookOpen size={18} />, title: "Subjects & Domains", desc: "Curated topics, bookmarks, and AI answer feedback across core CS and roles." },
-            { icon: <Map size={18} />, title: "Personalized Roadmap", desc: "Assess 20+ skills to generate an editable week-by-week gap closure plan." },
             { icon: <Mic size={18} />, title: "Timed Mock Interviews", desc: "15 to 60 minute AI interviews with confidence, communication, and technical scores." },
           ].map((item) => (
             <div key={item.title} className="p-5 rounded-2xl space-y-2.5" style={{ background: C.card, border: `1px solid ${C.border}` }}>

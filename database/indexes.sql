@@ -36,8 +36,6 @@ CREATE INDEX IF NOT EXISTS idx_interview_answers_question_id ON public.interview
 CREATE INDEX IF NOT EXISTS idx_coding_submissions_answer_id ON public.coding_submissions(answer_id);
 CREATE INDEX IF NOT EXISTS idx_interview_reports_session_id ON public.interview_reports(session_id);
 CREATE INDEX IF NOT EXISTS idx_performance_metrics_user_id ON public.performance_metrics(user_id);
-CREATE INDEX IF NOT EXISTS idx_roadmaps_user_id ON public.roadmaps(user_id);
-CREATE INDEX IF NOT EXISTS idx_roadmap_milestones_roadmap_id ON public.roadmap_milestones(roadmap_id);
 CREATE INDEX IF NOT EXISTS idx_career_goals_user_id ON public.career_goals(user_id);
 CREATE INDEX IF NOT EXISTS idx_skill_gap_radar_career_goal_id ON public.skill_gap_radar(career_goal_id);
 CREATE INDEX IF NOT EXISTS idx_ai_logs_user_id ON public.ai_logs(user_id);
@@ -60,13 +58,6 @@ ON public.projects(user_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_notifications_user_created_desc
 ON public.notifications(user_id, created_at DESC);
-
-CREATE INDEX IF NOT EXISTS idx_roadmaps_user_created_desc
-ON public.roadmaps(user_id, created_at DESC);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_roadmap_per_user
-ON public.roadmaps(user_id)
-WHERE status = 'active';
 
 CREATE INDEX IF NOT EXISTS idx_security_audit_logs_user_created
 ON public.security_audit_logs(user_id, created_at DESC);

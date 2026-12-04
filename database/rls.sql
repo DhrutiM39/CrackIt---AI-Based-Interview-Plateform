@@ -6,7 +6,18 @@
 -- Users
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS users_self_access ON public.users;
-CREATE POLICY users_self_access ON public.users FOR ALL TO authenticated USING (auth.uid() = id) WITH CHECK (auth.uid() = id);
+DROP POLICY IF EXISTS users_self_read ON public.users;
+DROP POLICY IF EXISTS users_self_update ON public.users;
+CREATE POLICY users_self_read ON public.users FOR SELECT TO authenticated
+USING ((SELECT auth.uid()) = id);
+CREATE POLICY users_self_update ON public.users FOR UPDATE TO authenticated
+USING ((SELECT auth.uid()) = id)
+WITH CHECK ((SELECT auth.uid()) = id);
+REVOKE UPDATE ON TABLE public.users FROM PUBLIC, anon, authenticated;
+REVOKE UPDATE (id, email, streak_count, role, is_verified, failed_login_attempts, locked_until, created_at, updated_at)
+ON TABLE public.users FROM PUBLIC, anon, authenticated;
+GRANT UPDATE (full_name, target_job_role, experience_level, profile_photo)
+ON TABLE public.users TO authenticated;
 
 -- User Settings
 ALTER TABLE public.user_settings ENABLE ROW LEVEL SECURITY;
@@ -138,7 +149,7 @@ CREATE POLICY coding_submissions_self_access ON public.coding_submissions FOR AL
 USING (EXISTS (SELECT 1 FROM public.interview_answers ia JOIN public.interview_questions iq ON iq.id = ia.question_id JOIN public.interview_sessions isess ON isess.id = iq.session_id WHERE ia.id = coding_submissions.answer_id AND isess.user_id = auth.uid()))
 WITH CHECK (EXISTS (SELECT 1 FROM public.interview_answers ia JOIN public.interview_questions iq ON iq.id = ia.question_id JOIN public.interview_sessions isess ON isess.id = iq.session_id WHERE ia.id = coding_submissions.answer_id AND isess.user_id = auth.uid()));
 
--- Interview Reports (immutable — SELECT/INSERT/DELETE only, no UPDATE)
+-- Interview Reports are immutable for clients (SELECT/INSERT only).
 ALTER TABLE public.interview_reports ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS interview_reports_self_access ON public.interview_reports;
 DROP POLICY IF EXISTS interview_reports_self_read ON public.interview_reports;
@@ -148,23 +159,11 @@ CREATE POLICY interview_reports_self_read ON public.interview_reports FOR SELECT
 USING (EXISTS (SELECT 1 FROM public.interview_sessions isess WHERE isess.id = interview_reports.session_id AND isess.user_id = (SELECT auth.uid())));
 CREATE POLICY interview_reports_self_insert ON public.interview_reports FOR INSERT TO authenticated
 WITH CHECK (EXISTS (SELECT 1 FROM public.interview_sessions isess WHERE isess.id = interview_reports.session_id AND isess.user_id = (SELECT auth.uid())));
-CREATE POLICY interview_reports_self_delete ON public.interview_reports FOR DELETE TO authenticated
-USING (EXISTS (SELECT 1 FROM public.interview_sessions isess WHERE isess.id = interview_reports.session_id AND isess.user_id = (SELECT auth.uid())));
 
--- Performance Metrics, Roadmaps, AI Logs
+-- Performance Metrics, AI Logs
 ALTER TABLE public.performance_metrics ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS performance_metrics_self_access ON public.performance_metrics;
 CREATE POLICY performance_metrics_self_access ON public.performance_metrics FOR ALL TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-ALTER TABLE public.roadmaps ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS roadmaps_self_access ON public.roadmaps;
-CREATE POLICY roadmaps_self_access ON public.roadmaps FOR ALL TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-ALTER TABLE public.roadmap_milestones ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS roadmap_milestones_self_access ON public.roadmap_milestones;
-CREATE POLICY roadmap_milestones_self_access ON public.roadmap_milestones FOR ALL TO authenticated
-USING (EXISTS (SELECT 1 FROM public.roadmaps r WHERE r.id = roadmap_milestones.roadmap_id AND r.user_id = auth.uid()))
-WITH CHECK (EXISTS (SELECT 1 FROM public.roadmaps r WHERE r.id = roadmap_milestones.roadmap_id AND r.user_id = auth.uid()));
 
 ALTER TABLE public.career_goals ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS career_goals_self_access ON public.career_goals;

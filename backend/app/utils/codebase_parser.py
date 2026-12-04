@@ -92,6 +92,8 @@ def parse_zip_with_metadata(zip_path: str) -> dict[str, Any]:
                         raise ValueError("ZIP archive exceeds maximum extracted size limit (50MB).")
                     content = raw.decode("utf-8")
                     combined_code.append(f"--- File: {file_info.filename} ---\n{content}\n")
+            except UnicodeDecodeError:
+                continue
             except ValueError:
                 raise
             except Exception:
