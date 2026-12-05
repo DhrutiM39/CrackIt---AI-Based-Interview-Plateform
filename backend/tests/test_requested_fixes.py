@@ -87,19 +87,24 @@ def test_interview_report_delete_policy_is_removed_and_duration_is_stored():
     assert "ADD COLUMN IF NOT EXISTS duration_minutes SMALLINT NOT NULL DEFAULT 30" in migration_sql
 
 
-def test_interview_duration_repair_migration_reloads_postgrest_schema():
+def test_interview_schema_repair_migration_restores_verified_missing_columns():
     migration_sql = (
         ROOT
         / "database"
         / "migrations"
-        / "20261205_01_repair_interview_duration_column.sql"
+        / "20261205_01_repair_interview_schema.sql"
     ).read_text(encoding="utf-8")
 
-    assert re.search(
-        r"ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+duration_minutes\s+SMALLINT\s+NOT\s+NULL\s+DEFAULT\s+30",
-        migration_sql,
-        re.IGNORECASE,
-    )
+    for column in (
+        "duration_minutes SMALLINT NOT NULL DEFAULT 30",
+        "experience_level VARCHAR(50) NOT NULL DEFAULT '2-4 years'",
+        "ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+        "confidence_score NUMERIC(5,2)",
+    ):
+        assert column.lower() in migration_sql.lower()
+    assert migration_sql.lower().count(
+        "add column if not exists updated_at timestamptz not null default now()"
+    ) == 4
     assert re.search(
         r"NOTIFY\s+pgrst\s*,\s*'reload schema'",
         migration_sql,

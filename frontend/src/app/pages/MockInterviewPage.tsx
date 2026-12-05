@@ -688,7 +688,7 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
         : null);
     } catch (err) {
       const message = err instanceof Error ? err.message : "";
-      const msg = /database update|duration_minutes|PGRST204/i.test(message)
+      const msg = /database update|duration_minutes|experience_level|PGRST204/i.test(message)
         ? "Interview setup needs a database update. Please apply the latest interview migration and retry."
         : "The AI interview service is temporarily unavailable. You can retry or continue with curated practice questions.";
       setStartError(msg);
@@ -770,9 +770,11 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
       setInputMsg(text);
       const message = err instanceof Error ? err.message : "";
       setEvaluationError(
-        /quota/i.test(message)
-          ? "Gemini AI has reached its usage quota. Your answer was not scored or saved; retry after the quota resets."
-          : "AI feedback could not be generated. Your answer was not scored or saved, and is ready to retry.",
+        /your answer was saved/i.test(message)
+          ? message
+          : /quota/i.test(message)
+            ? "Gemini AI has reached its usage quota. Your answer was saved, but not evaluated; retry after the quota resets."
+            : "AI feedback could not be generated. Your answer is saved and ready to retry.",
       );
     } finally {
       setSubmittingAnswer(false);

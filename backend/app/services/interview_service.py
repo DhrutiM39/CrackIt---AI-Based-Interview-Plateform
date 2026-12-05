@@ -3,6 +3,7 @@ Interview session CRUD service.
 Handles creating sessions, saving Q&A pairs, and ending sessions.
 """
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 from typing import Any, Dict, List, Optional
 

@@ -36,6 +36,7 @@ class InterviewSessionResponse(BaseModel):
     interview_type: Optional[str]
     target_role: Optional[str]
     difficulty: Optional[str]
+    experience_level: Optional[str] = None
     status: Optional[str]
     duration_minutes: Optional[int] = None
     started_at: Optional[datetime]

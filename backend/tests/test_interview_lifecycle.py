@@ -176,7 +176,7 @@ def test_report_requires_completed_session(monkeypatch):
     assert error.value.status_code == 409
 
 
-def test_gemini_failure_is_not_persisted(monkeypatch):
+def test_gemini_failure_keeps_saved_answer_available_for_retry(monkeypatch):
     client = client_with_session()
     monkeypatch.setattr(interview_service, "supabase", client)
     monkeypatch.setattr(
@@ -189,7 +189,49 @@ def test_gemini_failure_is_not_persisted(monkeypatch):
         interview_service.evaluate_session_answer(1, 11, "user-a", "answer")
 
     assert error.value.status_code == 502
-    assert client.tables["interview_answers"] == []
+    assert "answer was saved" in error.value.detail.lower()
+    assert len(client.tables["interview_answers"]) == 1
+    assert client.tables["interview_answers"][0]["answer_text"] == "answer"
+    assert client.tables["interview_answers"][0].get("ai_score") is None
+
+
+def test_retry_evaluates_saved_answer_without_inserting_a_duplicate(monkeypatch):
+    client = client_with_session()
+    monkeypatch.setattr(interview_service, "supabase", client)
+    calls = []
+
+    def evaluate(**_kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            raise HTTPException(502, "provider unavailable")
+        return evaluation()
+
+    monkeypatch.setattr(interview_service.gemini_service, "evaluate_answer", evaluate)
+
+    with pytest.raises(HTTPException):
+        interview_service.evaluate_session_answer(1, 11, "user-a", "answer")
+    result = interview_service.evaluate_session_answer(1, 11, "user-a", "answer")
+
+    assert result["evaluation"]["overall_score"] == 80
+    assert len(client.tables["interview_answers"]) == 1
+    assert client.tables["interview_answers"][0]["ai_score"] == 80
+
+
+def test_repeated_successful_answer_returns_saved_evaluation_without_regeneration(monkeypatch):
+    client = client_with_session()
+    monkeypatch.setattr(interview_service, "supabase", client)
+    monkeypatch.setattr(interview_service.gemini_service, "evaluate_answer", lambda **_kwargs: evaluation())
+
+    first = interview_service.evaluate_session_answer(1, 11, "user-a", "answer")
+    monkeypatch.setattr(
+        interview_service.gemini_service,
+        "evaluate_answer",
+        lambda **_kwargs: pytest.fail("A saved evaluation should be reused"),
+    )
+    second = interview_service.evaluate_session_answer(1, 11, "user-a", "answer")
+
+    assert second["evaluation"] == first["evaluation"]
+    assert len(client.tables["interview_answers"]) == 1
 
 
 def test_answer_evaluation_does_not_fabricate_feedback_when_gemini_fails(monkeypatch):
@@ -244,7 +286,7 @@ def test_ai_follow_up_is_generated_and_persisted_after_answer(monkeypatch):
     assert question in client.tables["interview_questions"]
 
 
-def test_create_session_persists_selected_duration(monkeypatch):
+def test_create_session_persists_selected_duration_and_experience(monkeypatch):
     client = FakeSupabase({"interview_sessions": []})
     monkeypatch.setattr(interview_service, "supabase", client)
 
@@ -254,9 +296,11 @@ def test_create_session_persists_selected_duration(monkeypatch):
         "Backend Developer",
         "Medium",
         duration_minutes=45,
+        experience_level="5-8 years",
     )
 
     assert session["duration_minutes"] == 45
+    assert session["experience_level"] == "5-8 years"
 
 
 def test_missing_duration_column_returns_actionable_schema_error(monkeypatch):
