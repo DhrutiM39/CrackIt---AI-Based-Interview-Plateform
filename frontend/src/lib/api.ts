@@ -504,6 +504,11 @@ export const interviewsApi = {
     language?: string;
   }) => api.post<InterviewStartResponse>("/interview/start", { body: payload }),
 
+  retryQuestions: (sessionId: number, language = "English") =>
+    api.post<InterviewQuestionItem[]>(`/interview/${sessionId}/retry-questions`, {
+      body: { language },
+    }),
+
   answer: (payload: { session_id: number; question_id: number; answer_text: string }) =>
     api.post<InterviewAnswerResponse>("/interview/answer", { body: payload }),
 

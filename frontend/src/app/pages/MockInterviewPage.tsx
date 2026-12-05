@@ -711,6 +711,35 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
     }
   }, [cfg, speakText]);
 
+  const retryAiQuestions = async () => {
+    const activeSessionId = sessionIdRef.current;
+    if (!activeSessionId) {
+      await startSession();
+      return;
+    }
+
+    setIsStarting(true);
+    setStartError(null);
+    try {
+      const questions = await interviewsApi.retryQuestions(activeSessionId, cfg.lang ?? "English");
+      if (!questions.length) {
+        throw new Error("AI returned no questions. Please retry.");
+      }
+      setAiQuestions(questions);
+      setTotalQuestions(questions.length);
+      setQIndex(0);
+      setLatestEvaluation(null);
+      setEvalHistory({});
+      setInputMsg("");
+      setMessages([{ role: "ai", text: questions[0].question_text }]);
+      speakText(questions[0].question_text);
+    } catch (error: unknown) {
+      setStartError(error instanceof Error ? error.message : "AI questions could not be regenerated. Please retry.");
+    } finally {
+      setIsStarting(false);
+    }
+  };
+
   // Create session on mount
   useEffect(() => {
     void startSession();
@@ -1086,7 +1115,7 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
                       <div className="mb-3 p-2.5 rounded-xl flex items-center justify-between text-xs" style={{ background: "rgba(245,158,11,.1)", border: "1px solid rgba(245,158,11,.3)" }}>
                         <span style={{ color: C.amber }}>{startError}</span>
                         <div className="flex gap-2">
-                          <button onClick={startSession} className="px-2 py-0.5 rounded-lg font-bold text-white" style={{ background: C.purple }}>
+                          <button onClick={() => void retryAiQuestions()} className="px-2 py-0.5 rounded-lg font-bold text-white" style={{ background: C.purple }}>
                             Retry AI
                           </button>
                         </div>

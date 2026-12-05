@@ -103,6 +103,10 @@ class InterviewFollowUpRequest(BaseModel):
     question_id: int
 
 
+class InterviewRetryQuestionsRequest(BaseModel):
+    language: Optional[str] = Field("English", max_length=50)
+
+
 class InterviewAnswerResult(BaseModel):
     question_id: int
     answer_id: int

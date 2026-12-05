@@ -130,7 +130,11 @@ def _enforce_session_duration(
     if session.get("status") != "completed":
         result = (
             supabase.table("interview_sessions")
-            .update({"status": "completed", "ended_at": deadline.isoformat()})
+            .update({
+                "status": "completed",
+                "ended_at": deadline.isoformat(),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            })
             .eq("id", session_id)
             .eq("user_id", user_id)
             .execute()
@@ -161,7 +165,11 @@ def resume_dropped_session(session_id: int, user_id: str) -> Dict[str, Any]:
     if session.get("status") == "abandoned":
         updated = (
             supabase.table("interview_sessions")
-            .update({"status": "in_progress", "ended_at": None})
+            .update({
+                "status": "in_progress",
+                "ended_at": None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            })
             .eq("id", session_id)
             .eq("user_id", user_id)
             .execute()
@@ -236,17 +244,101 @@ def start_ai_session(
         }
     except HTTPException:
         try:
-            supabase.table("interview_sessions").update({"status": "abandoned", "ended_at": datetime.now(timezone.utc).isoformat()}).eq("id", session["id"]).eq("user_id", user_id).execute()
+            supabase.table("interview_sessions").update({
+                "status": "abandoned",
+                "ended_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }).eq("id", session["id"]).eq("user_id", user_id).execute()
         except Exception:
             logger.exception("Unable to mark failed interview session as abandoned")
         raise
     except Exception as exc:
         logger.error("start_ai_session error: %s", exc)
         try:
-            supabase.table("interview_sessions").update({"status": "abandoned", "ended_at": datetime.now(timezone.utc).isoformat()}).eq("id", session["id"]).eq("user_id", user_id).execute()
+            supabase.table("interview_sessions").update({
+                "status": "abandoned",
+                "ended_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }).eq("id", session["id"]).eq("user_id", user_id).execute()
         except Exception:
             logger.exception("Unable to mark failed interview session as abandoned")
         raise HTTPException(status_code=502, detail="Unable to generate interview questions") from exc
+
+
+def retry_interview_questions(
+    session_id: int,
+    user_id: str,
+    language: str = "English",
+) -> List[Dict[str, Any]]:
+    """Regenerate an unanswered session's questions without creating a new session."""
+    session = get_owned_record(
+        "interview_sessions",
+        session_id,
+        user_id,
+        not_found_detail="Interview session not found",
+        client=supabase,
+    )
+    if session.get("status") != "in_progress":
+        raise HTTPException(409, "This interview is no longer accepting questions.")
+
+    _enforce_session_duration(session, session_id, user_id)
+    questions = (
+        supabase.table("interview_questions")
+        .select("id,sequence_no")
+        .eq("session_id", session_id)
+        .order("sequence_no")
+        .execute()
+        .data
+        or []
+    )
+    if not questions:
+        raise HTTPException(409, "There are no interview questions available to retry.")
+
+    question_ids = [question["id"] for question in questions]
+    answers = (
+        supabase.table("interview_answers")
+        .select("id")
+        .in_("question_id", question_ids)
+        .execute()
+        .data
+        or []
+    )
+    if answers:
+        raise HTTPException(409, "Questions cannot be regenerated after an answer has been submitted.")
+
+    duration_minutes = session.get("duration_minutes") or 30
+    generated = gemini_service.generate_questions(
+        job_role=session.get("target_role") or "Software Engineer",
+        difficulty=session.get("difficulty") or "Medium",
+        number_of_questions=len(questions),
+        category=session.get("interview_type") or "Technical",
+        experience_level=session.get("experience_level") or "2-4 years",
+        duration=f"{duration_minutes} min",
+        language=language,
+        resume_context=_get_latest_resume_context(user_id),
+    )
+    if getattr(generated, "fallback_used", False):
+        raise HTTPException(503, "Gemini AI is still unavailable. Your curated questions remain active.")
+    if len(generated.questions) != len(questions):
+        raise HTTPException(502, "AI returned an unexpected number of interview questions. Please retry.")
+
+    updated_questions: List[Dict[str, Any]] = []
+    for existing, replacement in zip(questions, generated.questions):
+        updated = (
+            supabase.table("interview_questions")
+            .update({
+                "question_text": replacement.question,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            })
+            .eq("id", existing["id"])
+            .eq("session_id", session_id)
+            .execute()
+        )
+        if not updated.data:
+            raise HTTPException(503, "AI questions could not be saved. Please retry.")
+        updated_questions.append(updated.data[0])
+
+    return updated_questions
 
 
 def evaluate_session_answer(
@@ -363,6 +455,7 @@ def evaluate_session_answer(
                 .update({
                     "ai_score": evaluation.overall_score,
                     "ai_feedback": json.dumps(evaluation_payload),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
                 })
                 .eq("id", answer["id"])
                 .execute()
@@ -567,6 +660,7 @@ def end_session(session_id: int, user_id: str, reason: str = "completed") -> Dic
             .update({
                 "status": reason,
                 "ended_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             })
             .eq("id", session_id)
             .eq("user_id", user_id)

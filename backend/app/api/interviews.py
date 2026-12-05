@@ -20,6 +20,7 @@ from app.schemas.interview import (
     InterviewStartRequest,
     InterviewAnswerRequest,
     InterviewFollowUpRequest,
+    InterviewRetryQuestionsRequest,
     InterviewSessionAnswerRequest,
     InterviewAnswerResponse,
     FinishInterviewRequest,
@@ -50,6 +51,22 @@ def start_interview(
         number_of_questions=body.number_of_questions,
         experience_level=body.experience_level or "2-4 years",
         duration=body.duration or "30 min",
+        language=body.language or "English",
+    )
+
+
+@ai_router.post(
+    "/{session_id}/retry-questions",
+    dependencies=[Depends(rate_limit(AI_REQUESTS_PER_MINUTE, 60, scope="ai_interview_start"))],
+)
+def retry_interview_questions(
+    session_id: int,
+    body: InterviewRetryQuestionsRequest,
+    current_user: dict = Depends(require_verified_user),
+):
+    return interview_service.retry_interview_questions(
+        session_id=session_id,
+        user_id=current_user["sub"],
         language=body.language or "English",
     )
 
