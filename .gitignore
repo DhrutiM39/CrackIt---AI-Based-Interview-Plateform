@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+*.env
+__pycache__/
+*.pyc
+.coverage
+htmlcov/
+coverage.xml
+playwright-report/
+test-results/

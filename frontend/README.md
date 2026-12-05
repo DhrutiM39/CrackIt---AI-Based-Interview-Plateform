@@ -1,11 +1,17 @@
+# CrackIt Frontend
 
-  # InterviewPrep AI UI Design
+React 18 + Vite + TypeScript frontend for the CrackIt AI Interview Preparation Platform.
 
-  This is a code bundle for InterviewPrep AI UI Design. The original project is available at https://www.figma.com/design/CmBqiHTDqJzMGA3viatnSC/InterviewPrep-AI-UI-Design.
+## Prerequisites
 
-  ## Running the code
+- Node.js 22.12 or later (`>=22.12.0` required by `package.json` engines and Vite 6)
+- npm
 
-  Run `npm i` to install the dependencies.
+## Commands
 
-  Run `npm run dev` to start the development server.
-  
+- `npm install` — install dependencies
+- `npm run dev` — start Vite development server
+- `npm run lint` — run ESLint (including `unused-imports`)
+- `npm run typecheck` — run TypeScript with `noUnusedLocals`
+- `npm run test` — run Vitest test suite
+- `npm run build` — build production bundle into `dist/`
