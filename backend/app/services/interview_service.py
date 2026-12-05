@@ -25,6 +25,7 @@ def create_session(
     target_role: str,
     difficulty: str,
     duration_minutes: int = 30,
+    experience_level: str = "2-4 years",
 ) -> Dict[str, Any]:
     """Create a new interview session row and return it."""
     try:
@@ -36,6 +37,7 @@ def create_session(
                 "target_role": target_role,
                 "difficulty": difficulty,
                 "duration_minutes": parse_interview_duration_minutes(duration_minutes),
+                "experience_level": experience_level,
                 "status": "in_progress",
             })
             .execute()
@@ -57,6 +59,13 @@ def create_session(
             raise HTTPException(
                 status_code=503,
                 detail="Interview setup needs a database update. Please contact support or apply the latest interview migration.",
+            ) from e
+        if "experience_level" in error_text and (
+            "pgrst204" in error_text or "schema cache" in error_text or "does not exist" in error_text
+        ):
+            raise HTTPException(
+                status_code=503,
+                detail="Interview setup needs a database update. Please apply the latest interview migration and retry.",
             ) from e
         raise HTTPException(
             status_code=503,
@@ -182,6 +191,7 @@ def start_ai_session(
         target_role,
         difficulty,
         duration_minutes=duration_minutes,
+        experience_level=experience_level,
     )
     resume_context = _get_latest_resume_context(user_id)
     try:
@@ -245,7 +255,7 @@ def evaluate_session_answer(
     answer_text: str,
     max_duration_minutes: int = 60,
 ) -> Dict[str, Any]:
-    """Evaluate and save an answer, enforcing server-side max duration."""
+    """Persist an answer before AI evaluation so provider failures can be retried."""
     session = get_owned_record(
         "interview_sessions",
         session_id,
@@ -268,44 +278,114 @@ def evaluate_session_answer(
         raise HTTPException(404, "Interview question not found")
     question = question_result.data[0]
 
-    existing_answer = supabase.table("interview_answers").select("id").eq("question_id", question_id).limit(1).execute()
-    if existing_answer.data:
-        raise HTTPException(409, "This question has already been answered")
-
-    evaluation = gemini_service.evaluate_answer(
-        question=question["question_text"],
-        answer=answer_text,
-        difficulty=session.get("difficulty", "Medium"),
-        interview_type=session.get("interview_type", "Technical"),
-        category=session.get("interview_type", "Technical"),
+    answer_result = (
+        supabase.table("interview_answers")
+        .select("id,answer_text,ai_score,ai_feedback")
+        .eq("question_id", question_id)
+        .limit(1)
+        .execute()
     )
-    answer_result = supabase.table("interview_answers").insert({
-        "question_id": question_id,
-        "answer_type": "text",
-        "answer_text": answer_text,
-        "ai_score": evaluation.overall_score,
-        "ai_feedback": evaluation.model_dump_json(),
-    }).execute()
-    if not answer_result.data:
-        raise HTTPException(500, "Failed to save interview answer")
+    answer = answer_result.data[0] if answer_result.data else None
+    if answer and answer.get("answer_text") != answer_text:
+        raise HTTPException(409, "This question already has a different saved answer.")
 
-    answer = answer_result.data[0]
+    if answer and answer.get("ai_feedback"):
+        try:
+            evaluation_payload = json.loads(answer["ai_feedback"])
+        except (TypeError, ValueError):
+            logger.exception("Saved interview evaluation is invalid for answer %s", answer["id"])
+            raise HTTPException(500, "Saved interview feedback could not be read.")
+    else:
+        if answer is None:
+            try:
+                insert_result = supabase.table("interview_answers").insert({
+                    "question_id": question_id,
+                    "answer_type": "text",
+                    "answer_text": answer_text,
+                }).execute()
+                if not insert_result.data:
+                    raise HTTPException(500, "Failed to save interview answer.")
+                answer = insert_result.data[0]
+            except HTTPException:
+                raise
+            except Exception as exc:
+                logger.exception("Unable to persist interview answer for question %s", question_id)
+                try:
+                    concurrent_answer = (
+                        supabase.table("interview_answers")
+                        .select("id,answer_text,ai_score,ai_feedback")
+                        .eq("question_id", question_id)
+                        .limit(1)
+                        .execute()
+                    )
+                except Exception:
+                    logger.exception("Unable to verify answer after persistence failure")
+                    raise HTTPException(503, "Unable to save your answer. Please retry.") from exc
+                if not concurrent_answer.data or concurrent_answer.data[0].get("answer_text") != answer_text:
+                    raise HTTPException(503, "Unable to save your answer. Please retry.") from exc
+                answer = concurrent_answer.data[0]
+
+        try:
+            evaluation = gemini_service.evaluate_answer(
+                question=question["question_text"],
+                answer=answer_text,
+                difficulty=session.get("difficulty", "Medium"),
+                interview_type=session.get("interview_type", "Technical"),
+                category=session.get("interview_type", "Technical"),
+            )
+        except HTTPException as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail="Your answer was saved, but AI evaluation failed. Retry to evaluate the saved answer.",
+            ) from exc
+        except Exception as exc:
+            logger.exception("Interview answer evaluation failed for answer %s", answer["id"])
+            raise HTTPException(
+                status_code=502,
+                detail="Your answer was saved, but AI evaluation failed. Retry to evaluate the saved answer.",
+            ) from exc
+
+        evaluation_payload = {
+            "overall_score": evaluation.overall_score,
+            "rubric": evaluation.rubric.model_dump(),
+            "strengths": evaluation.strengths,
+            "missing_points": evaluation.missing_points,
+            "incorrect_or_unclear_points": evaluation.incorrect_or_unclear_points,
+            "improvement_suggestions": evaluation.improvement_suggestions,
+            "improved_answer_outline": evaluation.improved_answer_outline,
+            "recommended_topics": evaluation.recommended_topics,
+            "feedback_summary": evaluation.feedback_summary,
+        }
+        try:
+            updated_answer = (
+                supabase.table("interview_answers")
+                .update({
+                    "ai_score": evaluation.overall_score,
+                    "ai_feedback": json.dumps(evaluation_payload),
+                })
+                .eq("id", answer["id"])
+                .execute()
+            )
+        except Exception as exc:
+            logger.exception("Unable to save interview evaluation for answer %s", answer["id"])
+            raise HTTPException(
+                status_code=503,
+                detail="Your answer was saved, but its evaluation could not be saved. Retry to finish evaluation.",
+            ) from exc
+        if not updated_answer.data:
+            raise HTTPException(
+                status_code=503,
+                detail="Your answer was saved, but its evaluation could not be saved. Retry to finish evaluation.",
+            )
+
+    if not isinstance(evaluation_payload, dict):
+        raise HTTPException(500, "Saved interview feedback has an invalid format.")
+
     all_questions = supabase.table("interview_questions").select("*").eq("session_id", session_id).order("sequence_no").execute().data or []
     answered = supabase.table("interview_answers").select("question_id").in_("question_id", [q["id"] for q in all_questions]).execute().data if all_questions else []
     answered_ids = {item["question_id"] for item in answered}
     next_question = next((item for item in all_questions if item["id"] not in answered_ids), None)
 
-    evaluation_payload = {
-        "overall_score": evaluation.overall_score,
-        "rubric": evaluation.rubric.model_dump(),
-        "strengths": evaluation.strengths,
-        "missing_points": evaluation.missing_points,
-        "incorrect_or_unclear_points": evaluation.incorrect_or_unclear_points,
-        "improvement_suggestions": evaluation.improvement_suggestions,
-        "improved_answer_outline": evaluation.improved_answer_outline,
-        "recommended_topics": evaluation.recommended_topics,
-        "feedback_summary": evaluation.feedback_summary,
-    }
     return {
         "question_id": question_id,
         "answer_id": answer["id"],

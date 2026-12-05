@@ -514,6 +514,8 @@ CREATE TABLE public.interview_sessions (
     difficulty VARCHAR(20)
         CHECK (difficulty IN ('Easy','Medium','Hard')),
 
+    experience_level VARCHAR(50) NOT NULL DEFAULT '2-4 years',
+
     duration_minutes SMALLINT NOT NULL DEFAULT 30
         CHECK (duration_minutes IN (15, 30, 45, 60)),
 
