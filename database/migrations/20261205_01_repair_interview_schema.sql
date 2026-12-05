@@ -45,6 +45,14 @@ BEGIN
     WHERE conname = 'interview_questions_session_sequence_unique'
       AND conrelid = 'public.interview_questions'::regclass
   ) THEN
+    IF EXISTS (
+      SELECT 1
+      FROM public.interview_questions
+      GROUP BY session_id, sequence_no
+      HAVING COUNT(*) > 1
+    ) THEN
+      RAISE EXCEPTION 'Cannot enforce unique interview question ordering: duplicate session/sequence rows exist.';
+    END IF;
     ALTER TABLE public.interview_questions
       ADD CONSTRAINT interview_questions_session_sequence_unique
       UNIQUE (session_id, sequence_no);
@@ -56,6 +64,14 @@ BEGIN
     WHERE conname = 'interview_answers_question_unique'
       AND conrelid = 'public.interview_answers'::regclass
   ) THEN
+    IF EXISTS (
+      SELECT 1
+      FROM public.interview_answers
+      GROUP BY question_id
+      HAVING COUNT(*) > 1
+    ) THEN
+      RAISE EXCEPTION 'Cannot enforce one answer per question: duplicate answer rows exist.';
+    END IF;
     ALTER TABLE public.interview_answers
       ADD CONSTRAINT interview_answers_question_unique
       UNIQUE (question_id);

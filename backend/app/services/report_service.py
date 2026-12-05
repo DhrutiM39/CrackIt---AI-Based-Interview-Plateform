@@ -205,8 +205,11 @@ def generate_and_save_report(session_id: int, user_id: str) -> Dict[str, Any]:
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to save report: {e}")
-        raise HTTPException(500, f"Database error: {str(e)}")
+        logger.exception("Failed to save interview report")
+        raise HTTPException(
+            status_code=503,
+            detail="Interview report could not be saved. Please retry after database setup is verified.",
+        ) from e
 
     # 8. Build full response
     return _build_report_response(report_row, session, extended, ai_result)

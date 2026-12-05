@@ -102,6 +102,7 @@ const {
   },
   mockInterviewsApi: {
     start: vi.fn(),
+    retryQuestions: vi.fn(),
     answer: vi.fn(),
     followUp: vi.fn(),
     finish: vi.fn(),
@@ -619,7 +620,30 @@ describe("Batch 4 Frontend Routing, Guards & API Wiring", () => {
       questions: [{ id: 103, question_text: "Explain ACID", sequence_no: 1 }],
       total_questions: 1,
     });
-    mockInterviewsApi.answer.mockRejectedValue(new Error("AI answer evaluation failed."));
+    mockInterviewsApi.answer
+      .mockRejectedValueOnce(new Error("Your answer was saved, but AI evaluation failed. Retry to evaluate the saved answer."))
+      .mockResolvedValueOnce({
+        question_id: 103,
+        answer_id: 104,
+        evaluation: {
+          overall_score: 80,
+          rubric: {
+            technical_correctness: 80,
+            relevance: 80,
+            completeness: 80,
+            clarity_structure: 80,
+          },
+          strengths: ["Clear explanation"],
+          missing_points: [],
+          incorrect_or_unclear_points: [],
+          improvement_suggestions: [],
+          improved_answer_outline: [],
+          recommended_topics: [],
+          feedback_summary: "A clear answer.",
+        },
+        next_question: null,
+        completed: true,
+      });
 
     const view = render(<MockInterviewPage onFinish={vi.fn()} />);
     try {
@@ -629,10 +653,19 @@ describe("Batch 4 Frontend Routing, Guards & API Wiring", () => {
       fireEvent.change(answerInput, { target: { value: answer } });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("AI feedback could not be generated.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Your answer was saved, but AI evaluation failed.");
       expect(answerInput).toHaveValue(answer);
       expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
       expect(screen.queryByText(/AI Feedback \(Score:/)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(await screen.findByText(/AI Feedback \(Score: 80\/100\)/)).toBeInTheDocument();
+      expect(mockInterviewsApi.answer).toHaveBeenCalledTimes(2);
+      expect(mockInterviewsApi.answer).toHaveBeenNthCalledWith(2, {
+        session_id: 102,
+        question_id: 103,
+        answer_text: answer,
+      });
     } finally {
       view.unmount();
     }
@@ -690,21 +723,16 @@ describe("Batch 4 Frontend Routing, Guards & API Wiring", () => {
     }
   });
 
-  it("retries AI question generation after closing the curated fallback session", async () => {
-    mockInterviewsApi.start
-      .mockResolvedValueOnce({
-        session: { id: 102, status: "in_progress" },
-        questions: [{ id: 103, question_text: "Explain ACID", sequence_no: 1 }],
-        total_questions: 1,
-        fallback_used: true,
-      })
-      .mockResolvedValueOnce({
-        session: { id: 104, status: "in_progress" },
-        questions: [{ id: 105, question_text: "Explain database indexing", sequence_no: 1 }],
-        total_questions: 1,
-        fallback_used: false,
-      });
-    mockInterviewsApi.end.mockResolvedValue({ session_id: 102, status: "abandoned" });
+  it("retries AI question generation in the existing curated fallback session", async () => {
+    mockInterviewsApi.start.mockResolvedValue({
+      session: { id: 102, status: "in_progress" },
+      questions: [{ id: 103, question_text: "Explain ACID", sequence_no: 1 }],
+      total_questions: 1,
+      fallback_used: true,
+    });
+    mockInterviewsApi.retryQuestions.mockResolvedValue([
+      { id: 103, question_text: "Explain database indexing", sequence_no: 1 },
+    ]);
 
     const view = render(<MockInterviewPage onFinish={vi.fn()} />);
     try {
@@ -714,8 +742,9 @@ describe("Batch 4 Frontend Routing, Guards & API Wiring", () => {
       fireEvent.click(screen.getByRole("button", { name: "Retry AI" }));
 
       expect(await screen.findAllByText("Explain database indexing")).toHaveLength(2);
-      expect(mockInterviewsApi.end).toHaveBeenCalledWith(102, "abandoned");
-      expect(mockInterviewsApi.start).toHaveBeenCalledTimes(2);
+      expect(mockInterviewsApi.retryQuestions).toHaveBeenCalledWith(102, "English");
+      expect(mockInterviewsApi.start).toHaveBeenCalledTimes(1);
+      expect(mockInterviewsApi.end).not.toHaveBeenCalled();
     } finally {
       view.unmount();
     }

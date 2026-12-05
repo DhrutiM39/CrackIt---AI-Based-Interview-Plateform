@@ -427,6 +427,11 @@ def evaluate_session_answer(
                 category=session.get("interview_type", "Technical"),
             )
         except HTTPException as exc:
+            if "quota" in str(exc.detail).lower():
+                raise HTTPException(
+                    status_code=exc.status_code,
+                    detail="Your answer was saved, but Gemini AI has reached its usage quota. Retry after the quota resets.",
+                ) from exc
             raise HTTPException(
                 status_code=exc.status_code,
                 detail="Your answer was saved, but AI evaluation failed. Retry to evaluate the saved answer.",

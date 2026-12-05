@@ -802,8 +802,8 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
         /your answer was saved/i.test(message)
           ? message
           : /quota/i.test(message)
-            ? "Gemini AI has reached its usage quota. Your answer was saved, but not evaluated; retry after the quota resets."
-            : "AI feedback could not be generated. Your answer is saved and ready to retry.",
+            ? "Gemini AI has reached its usage quota. We could not confirm whether your answer was saved; retry after the quota resets."
+            : "AI feedback could not be generated. We could not confirm whether your answer was saved; retry.",
       );
     } finally {
       setSubmittingAnswer(false);

@@ -286,6 +286,42 @@ def test_ai_follow_up_is_generated_and_persisted_after_answer(monkeypatch):
     assert question in client.tables["interview_questions"]
 
 
+def test_retry_ai_questions_updates_same_session_questions(monkeypatch):
+    client = client_with_session()
+    monkeypatch.setattr(interview_service, "supabase", client)
+    monkeypatch.setattr(
+        interview_service.gemini_service,
+        "generate_questions",
+        lambda **_kwargs: SimpleNamespace(
+            questions=[SimpleNamespace(question="How do indexes improve database queries?")],
+            fallback_used=False,
+        ),
+    )
+
+    questions = interview_service.retry_interview_questions(1, "user-a")
+
+    assert len(client.tables["interview_sessions"]) == 1
+    assert questions[0]["id"] == 11
+    assert questions[0]["question_text"] == "How do indexes improve database queries?"
+
+
+def test_retry_ai_questions_rejects_sessions_with_submitted_answers(monkeypatch):
+    client = client_with_session()
+    client.tables["interview_answers"].append({"id": 21, "question_id": 11, "answer_text": "Already submitted"})
+    monkeypatch.setattr(interview_service, "supabase", client)
+    monkeypatch.setattr(
+        interview_service.gemini_service,
+        "generate_questions",
+        lambda **_kwargs: pytest.fail("AI generation must not run after an answer exists"),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        interview_service.retry_interview_questions(1, "user-a")
+
+    assert error.value.status_code == 409
+    assert client.tables["interview_questions"][0]["question_text"] == "What is an index?"
+
+
 def test_create_session_persists_selected_duration_and_experience(monkeypatch):
     client = FakeSupabase({"interview_sessions": []})
     monkeypatch.setattr(interview_service, "supabase", client)
