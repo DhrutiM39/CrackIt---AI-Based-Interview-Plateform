@@ -103,7 +103,9 @@ const {
   mockInterviewsApi: {
     start: vi.fn(),
     answer: vi.fn(),
+    followUp: vi.fn(),
     finish: vi.fn(),
+    end: vi.fn(),
     resume: vi.fn(),
   },
   mockReportsApi: {
@@ -593,6 +595,7 @@ describe("Batch 4 Frontend Routing, Guards & API Wiring", () => {
     try {
       fireEvent.click(await screen.findByRole("button", { name: /Start Interview Session/i }));
       expect(await screen.findByText(/Practice Mode — curated questions only/i)).toBeInTheDocument();
+      expect(screen.queryByText(/PGRST204|duration_minutes is missing/i)).not.toBeInTheDocument();
 
       const answerInput = await screen.findByPlaceholderText("Type your answer, or speak using the microphone…");
       fireEvent.change(answerInput, { target: { value: "A detailed answer about database indexes." } });
@@ -630,6 +633,89 @@ describe("Batch 4 Frontend Routing, Guards & API Wiring", () => {
       expect(answerInput).toHaveValue(answer);
       expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
       expect(screen.queryByText(/AI Feedback \(Score:/)).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("requests and displays a persisted AI-generated follow-up", async () => {
+    mockInterviewsApi.start.mockResolvedValue({
+      session: { id: 102, status: "in_progress" },
+      questions: [{ id: 103, question_text: "Explain ACID", sequence_no: 1 }],
+      total_questions: 1,
+    });
+    mockInterviewsApi.answer.mockResolvedValue({
+      question_id: 103,
+      answer_id: 104,
+      evaluation: {
+        overall_score: 80,
+        rubric: {
+          technical_correctness: 80,
+          relevance: 80,
+          completeness: 80,
+          clarity_structure: 80,
+        },
+        strengths: ["Clear explanation"],
+        missing_points: [],
+        incorrect_or_unclear_points: [],
+        improvement_suggestions: [],
+        improved_answer_outline: [],
+        recommended_topics: [],
+        feedback_summary: "A clear answer.",
+      },
+      next_question: null,
+      completed: true,
+    });
+    mockInterviewsApi.followUp.mockResolvedValue({
+      id: 105,
+      sequence_no: 2,
+      question_text: "How can isolation be maintained during concurrent transactions?",
+    });
+
+    const view = render(<MockInterviewPage onFinish={vi.fn()} />);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /Start Interview Session/i }));
+      const answerInput = await screen.findByPlaceholderText("Type your answer, or speak using the microphone…");
+      fireEvent.change(answerInput, { target: { value: "ACID properties protect transactions." } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+      await screen.findByText("AI feedback grounded in your response to this question");
+      fireEvent.click(screen.getByRole("button", { name: "Ask AI Follow-up" }));
+
+      expect(await screen.findByText("How can isolation be maintained during concurrent transactions?")).toBeInTheDocument();
+      expect(mockInterviewsApi.followUp).toHaveBeenCalledWith(102, 103);
+      expect(screen.getByText("Q1 / 2")).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("retries AI question generation after closing the curated fallback session", async () => {
+    mockInterviewsApi.start
+      .mockResolvedValueOnce({
+        session: { id: 102, status: "in_progress" },
+        questions: [{ id: 103, question_text: "Explain ACID", sequence_no: 1 }],
+        total_questions: 1,
+        fallback_used: true,
+      })
+      .mockResolvedValueOnce({
+        session: { id: 104, status: "in_progress" },
+        questions: [{ id: 105, question_text: "Explain database indexing", sequence_no: 1 }],
+        total_questions: 1,
+        fallback_used: false,
+      });
+    mockInterviewsApi.end.mockResolvedValue({ session_id: 102, status: "abandoned" });
+
+    const view = render(<MockInterviewPage onFinish={vi.fn()} />);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /Start Interview Session/i }));
+      expect(await screen.findByText(/Gemini AI is unavailable or has reached its usage quota/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Retry AI" }));
+
+      expect(await screen.findAllByText("Explain database indexing")).toHaveLength(2);
+      expect(mockInterviewsApi.end).toHaveBeenCalledWith(102, "abandoned");
+      expect(mockInterviewsApi.start).toHaveBeenCalledTimes(2);
     } finally {
       view.unmount();
     }

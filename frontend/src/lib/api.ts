@@ -510,6 +510,11 @@ export const interviewsApi = {
   answerBySession: (sessionId: number, payload: { question_id: number; answer_text: string }) =>
     api.post<InterviewAnswerResponse>(`/interview/${sessionId}/answer`, { body: payload }),
 
+  followUp: (sessionId: number, questionId: number) =>
+    api.post<InterviewQuestionItem>(`/interview/${sessionId}/follow-up`, {
+      body: { question_id: questionId },
+    }),
+
   get: (sessionId: number) => api.get<InterviewSessionDetail>(`/interview/${sessionId}`),
 
   resume: (sessionId: number) => api.post<InterviewSessionDetail>(`/interview/${sessionId}/resume`),

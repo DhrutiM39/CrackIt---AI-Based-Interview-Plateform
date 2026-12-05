@@ -19,6 +19,7 @@ from app.schemas.interview import (
     QuestionAnswerResponse,
     InterviewStartRequest,
     InterviewAnswerRequest,
+    InterviewFollowUpRequest,
     InterviewSessionAnswerRequest,
     InterviewAnswerResponse,
     FinishInterviewRequest,
@@ -85,6 +86,22 @@ def answer_interview_alias(
         question_id=body.question_id,
         user_id=current_user["sub"],
         answer_text=body.answer_text,
+    )
+
+
+@ai_router.post(
+    "/{session_id}/follow-up",
+    dependencies=[Depends(rate_limit(AI_REQUESTS_PER_MINUTE, 60, scope="ai_interview_follow_up"))],
+)
+def generate_interview_follow_up(
+    session_id: int,
+    body: InterviewFollowUpRequest,
+    current_user: dict = Depends(require_verified_user),
+):
+    return interview_service.create_interview_follow_up(
+        session_id=session_id,
+        question_id=body.question_id,
+        user_id=current_user["sub"],
     )
 
 

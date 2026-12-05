@@ -49,8 +49,19 @@ def create_session(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"create_session error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("create_session error")
+        error_text = str(e).lower()
+        if "duration_minutes" in error_text and (
+            "pgrst204" in error_text or "schema cache" in error_text or "does not exist" in error_text
+        ):
+            raise HTTPException(
+                status_code=503,
+                detail="Interview setup needs a database update. Please contact support or apply the latest interview migration.",
+            ) from e
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to start the interview service. Please retry in a moment.",
+        ) from e
 
 
 def _get_latest_resume_context(user_id: str) -> Optional[str]:
@@ -302,6 +313,77 @@ def evaluate_session_answer(
         "next_question": next_question,
         "completed": next_question is None,
     }
+
+
+def create_interview_follow_up(
+    session_id: int,
+    question_id: int,
+    user_id: str,
+) -> Dict[str, Any]:
+    """Generate and persist a follow-up question for an answered interview question."""
+    session = get_owned_record(
+        "interview_sessions",
+        session_id,
+        user_id,
+        not_found_detail="Interview session not found",
+        client=supabase,
+    )
+    if session.get("status") != "in_progress":
+        raise HTTPException(409, "This interview is no longer accepting questions")
+
+    _enforce_session_duration(session, session_id, user_id)
+
+    question_result = (
+        supabase.table("interview_questions")
+        .select("*")
+        .eq("id", question_id)
+        .eq("session_id", session_id)
+        .execute()
+    )
+    if not question_result.data:
+        raise HTTPException(404, "Interview question not found")
+    question = question_result.data[0]
+
+    answer_result = (
+        supabase.table("interview_answers")
+        .select("answer_text")
+        .eq("question_id", question_id)
+        .limit(1)
+        .execute()
+    )
+    if not answer_result.data or not answer_result.data[0].get("answer_text"):
+        raise HTTPException(409, "Submit an answer before requesting a follow-up question.")
+
+    follow_up_text = gemini_service.generate_interview_follow_up(
+        question=question["question_text"],
+        answer=answer_result.data[0]["answer_text"],
+        difficulty=session.get("difficulty") or "Medium",
+        interview_type=session.get("interview_type") or "Technical",
+    )
+    existing_questions = (
+        supabase.table("interview_questions")
+        .select("sequence_no")
+        .eq("session_id", session_id)
+        .execute()
+        .data
+        or []
+    )
+    next_sequence = max(
+        (int(item.get("sequence_no") or 0) for item in existing_questions),
+        default=0,
+    ) + 1
+    result = (
+        supabase.table("interview_questions")
+        .insert({
+            "session_id": session_id,
+            "question_text": follow_up_text,
+            "sequence_no": next_sequence,
+        })
+        .execute()
+    )
+    if not result.data:
+        raise HTTPException(500, "Failed to save the AI follow-up question.")
+    return result.data[0]
 
 
 def get_session(session_id: int, user_id: str) -> Dict[str, Any]:

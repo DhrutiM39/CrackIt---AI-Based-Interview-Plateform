@@ -87,6 +87,26 @@ def test_interview_report_delete_policy_is_removed_and_duration_is_stored():
     assert "ADD COLUMN IF NOT EXISTS duration_minutes SMALLINT NOT NULL DEFAULT 30" in migration_sql
 
 
+def test_interview_duration_repair_migration_reloads_postgrest_schema():
+    migration_sql = (
+        ROOT
+        / "database"
+        / "migrations"
+        / "20261205_01_repair_interview_duration_column.sql"
+    ).read_text(encoding="utf-8")
+
+    assert re.search(
+        r"ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+duration_minutes\s+SMALLINT\s+NOT\s+NULL\s+DEFAULT\s+30",
+        migration_sql,
+        re.IGNORECASE,
+    )
+    assert re.search(
+        r"NOTIFY\s+pgrst\s*,\s*'reload schema'",
+        migration_sql,
+        re.IGNORECASE,
+    )
+
+
 class _UsersTable:
     def __init__(self):
         self.delete_called = False

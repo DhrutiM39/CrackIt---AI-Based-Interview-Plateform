@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { toast } from "sonner";
 import { C, withAlpha, Grad, Card, Pill, SecHead } from "../shared/uiPrimitives";
 import {
@@ -511,6 +511,8 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
   const [qIndex, setQIndex] = useState(0);
   const [aiQuestions, setAiQuestions] = useState<any[]>([]);
   const [showFollow, setShowFollow] = useState(false);
+  const [isGeneratingFollowUp, setIsGeneratingFollowUp] = useState(false);
+  const [followUpError, setFollowUpError] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
   const [mainTab, setMainTab] = useState<"interview" | "coding">("interview");
   const [messages, setMessages] = useState<{ role: "ai" | "user"; text: string }[]>([
@@ -532,7 +534,7 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
   const [ttsEnabled] = useState(true);
 
   // Text-To-Speech helper
-  const speakText = (text: string) => {
+  const speakText = useCallback((text: string) => {
     if (!ttsEnabled || typeof window === "undefined" || !("speechSynthesis" in window)) return;
     try {
       window.speechSynthesis.cancel();
@@ -547,7 +549,7 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
     } catch {
       setSpeaking(false);
     }
-  };
+  }, [ttsEnabled]);
 
   // Speech-To-Text (Web Speech API)
   useEffect(() => {
@@ -637,41 +639,68 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [evalHistory, setEvalHistory] = useState<Record<number, any>>({});
 
-  const startSession = () => {
+  const startSession = useCallback(async () => {
     setIsStarting(true);
     setStartError(null);
+    const previousSessionId = sessionIdRef.current;
+    if (previousSessionId && previousSessionId > 0) {
+      try {
+        await interviewsApi.end(previousSessionId, "abandoned");
+      } catch {
+        setIsStarting(false);
+        setStartError("The previous interview could not be closed. Please refresh and try again.");
+        return;
+      }
+    }
+
     const typeMap: Record<string, string> = {
       hr: "HR", technical: "Technical", behavioral: "Behavioral",
       mixed: "Technical", coding: "Technical",
     };
-    interviewsApi.start({
-      interview_type: typeMap[cfg.type] ?? "Technical",
-      target_role: cfg.role ?? "Software Engineer",
-      difficulty: cfg.difficulty ?? "Medium",
-      number_of_questions: 5,
-      experience_level: cfg.exp ?? "2-4 years",
-      duration: cfg.duration ?? "30 min",
-      language: cfg.lang ?? "English",
-    }).then(result => {
+    try {
+      const result = await interviewsApi.start({
+        interview_type: typeMap[cfg.type] ?? "Technical",
+        target_role: cfg.role ?? "Software Engineer",
+        difficulty: cfg.difficulty ?? "Medium",
+        number_of_questions: 5,
+        experience_level: cfg.exp ?? "2-4 years",
+        duration: cfg.duration ?? "30 min",
+        language: cfg.lang ?? "English",
+      });
       sessionIdRef.current = result.session.id;
       setTotalQuestions(result.total_questions ?? 5);
       const list = result.questions && result.questions.length > 0
         ? result.questions
         : result.question ? [result.question] : [];
       setAiQuestions(list);
+      setQIndex(0);
+      setLatestEvaluation(null);
+      setEvalHistory({});
+      setInputMsg("");
+      setShowFollow(false);
+      setFollowUpError(null);
       const qText = list[0]?.question_text ?? "No question was generated.";
       setMessages([{ role: "ai", text: qText }]);
       speakText(qText);
       setIsStarting(false);
-      setStartError(null);
-    }).catch(err => {
-      const msg = err?.message ?? "Could not connect to the AI interviewer.";
+      setStartError(result.fallback_used
+        ? "Gemini AI is unavailable or has reached its usage quota. Curated questions are loaded; retry after the AI service recovers."
+        : null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      const msg = /database update|duration_minutes|PGRST204/i.test(message)
+        ? "Interview setup needs a database update. Please apply the latest interview migration and retry."
+        : "The AI interview service is temporarily unavailable. You can retry or continue with curated practice questions.";
       setStartError(msg);
       setIsStarting(false);
       // Auto-populate curated questions so user is never blocked
       const cat = (cfg?.type || "technical").toLowerCase();
       const questions = fallbackPool[cat] || fallbackPool["technical"];
       sessionIdRef.current = 0;
+      setQIndex(0);
+      setLatestEvaluation(null);
+      setEvalHistory({});
+      setInputMsg("");
       setTotalQuestions(questions.length);
       setAiQuestions(questions);
       const qText = questions[0].question_text;
@@ -679,13 +708,13 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
         { role: "ai", text: `[Practice Mode] ${qText}` }
       ]);
       speakText(qText);
-    });
-  };
+    }
+  }, [cfg, speakText]);
 
   // Create session on mount
   useEffect(() => {
-    startSession();
-  }, []);
+    void startSession();
+  }, [startSession]);
 
   const currentQ = aiQuestions[qIndex] ?? { question_text: "Preparing your interview questions...", question_type: "Technical" };
   const [totalQuestions, setTotalQuestions] = useState(5);
@@ -739,10 +768,11 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
       }
     } catch (err: unknown) {
       setInputMsg(text);
+      const message = err instanceof Error ? err.message : "";
       setEvaluationError(
-        err instanceof Error
-          ? `AI feedback could not be generated. Your answer is ready to retry. ${err.message}`
-          : "AI feedback could not be generated. Your answer is ready to retry.",
+        /quota/i.test(message)
+          ? "Gemini AI has reached its usage quota. Your answer was not scored or saved; retry after the quota resets."
+          : "AI feedback could not be generated. Your answer was not scored or saved, and is ready to retry.",
       );
     } finally {
       setSubmittingAnswer(false);
@@ -798,17 +828,29 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
     }
   };
 
-  const askFollowUp = () => {
-    const followUps = [
-      `Follow-up probe: How would you monitor and measure the operational health of this solution in production?`,
-      `Deep-dive: What are the primary failure points and how would you build fault tolerance?`,
-      `Scenario twist: If the traffic or dataset scaled 50x overnight, what would break first and how would you adapt?`,
-      `Trade-off analysis: What alternative approach could you have chosen, and why did you reject it?`,
-    ];
-    const followUpText = followUps[qIndex % followUps.length];
-    setMessages(m => [...m, { role: "ai", text: followUpText }]);
-    speakText(followUpText);
-    setShowFollow(true);
+  const askFollowUp = async () => {
+    const sessionId = sessionIdRef.current;
+    const questionId = currentQ?.id;
+    if (!sessionId || !questionId || !latestEvaluation || isGeneratingFollowUp) return;
+
+    setIsGeneratingFollowUp(true);
+    setFollowUpError(null);
+    try {
+      const followUpQuestion = await interviewsApi.followUp(sessionId, questionId);
+      setAiQuestions(questions => [...questions, followUpQuestion]);
+      setTotalQuestions(count => count + 1);
+      setShowFollow(true);
+      setMessages(messages => [...messages, { role: "ai", text: followUpQuestion.question_text }]);
+      speakText(followUpQuestion.question_text);
+    } catch (error: unknown) {
+      setFollowUpError(
+        error instanceof Error && /quota/i.test(error.message)
+          ? "Gemini AI has reached its usage quota. Retry after the quota resets."
+          : "The AI follow-up could not be generated. Please retry.",
+      );
+    } finally {
+      setIsGeneratingFollowUp(false);
+    }
   };
 
   const handleEndInterview = async () => {
@@ -1017,12 +1059,17 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
                       <Pill label={`Score: ${latestEvaluation.overall_score}/100`} color={latestEvaluation.overall_score >= 80 ? C.green : latestEvaluation.overall_score >= 60 ? C.amber : C.red} />
                     )}
                   </div>
-                  <button onClick={askFollowUp}
+                  <button
+                    onClick={() => void askFollowUp()}
+                    disabled={!sessionIdRef.current || sessionIdRef.current === 0 || !latestEvaluation || showFollow || isGeneratingFollowUp}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all hover:opacity-90"
                     style={{ background: showFollow ? "rgba(34,211,238,.2)" : "rgba(34,211,238,.08)", border: "1px solid rgba(34,211,238,.35)", color: C.cyan }}>
-                    <Sparkles size={11} /> {showFollow ? "AI Follow-up Prompted" : "Ask AI Follow-up"}
+                    <Sparkles size={11} /> {isGeneratingFollowUp ? "Generating..." : showFollow ? "AI Follow-up Prompted" : "Ask AI Follow-up"}
                   </button>
                 </div>
+                {followUpError && (
+                  <p role="alert" className="mb-3 text-xs" style={{ color: C.red }}>{followUpError}</p>
+                )}
                 {isStarting ? (
                   <div className="flex flex-col items-center justify-center py-5 gap-3">
                     <div className="flex items-center gap-2.5">
@@ -1035,7 +1082,7 @@ function ActiveInterview({ cfg, onEnd }: { cfg: any; onEnd: (reportId?: number) 
                   <>
                     {startError && (
                       <div className="mb-3 p-2.5 rounded-xl flex items-center justify-between text-xs" style={{ background: "rgba(245,158,11,.1)", border: "1px solid rgba(245,158,11,.3)" }}>
-                        <span style={{ color: C.amber }}>Running with curated questions ({startError})</span>
+                        <span style={{ color: C.amber }}>{startError}</span>
                         <div className="flex gap-2">
                           <button onClick={startSession} className="px-2 py-0.5 rounded-lg font-bold text-white" style={{ background: C.purple }}>
                             Retry AI

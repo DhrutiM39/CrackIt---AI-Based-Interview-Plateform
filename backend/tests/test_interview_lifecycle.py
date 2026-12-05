@@ -223,6 +223,27 @@ def test_valid_rubric_output_is_validated_and_stored(monkeypatch):
     assert stored["feedback_summary"] == "Good foundation with one important omission."
 
 
+def test_ai_follow_up_is_generated_and_persisted_after_answer(monkeypatch):
+    client = client_with_session()
+    client.tables["interview_answers"].append({
+        "id": 21,
+        "question_id": 11,
+        "answer_text": "An index speeds up lookups by avoiding a full table scan.",
+    })
+    monkeypatch.setattr(interview_service, "supabase", client)
+    monkeypatch.setattr(
+        interview_service.gemini_service,
+        "generate_interview_follow_up",
+        lambda **_kwargs: "How do indexes affect write performance?",
+    )
+
+    question = interview_service.create_interview_follow_up(1, 11, "user-a")
+
+    assert question["question_text"] == "How do indexes affect write performance?"
+    assert question["sequence_no"] == 2
+    assert question in client.tables["interview_questions"]
+
+
 def test_create_session_persists_selected_duration(monkeypatch):
     client = FakeSupabase({"interview_sessions": []})
     monkeypatch.setattr(interview_service, "supabase", client)
@@ -236,6 +257,33 @@ def test_create_session_persists_selected_duration(monkeypatch):
     )
 
     assert session["duration_minutes"] == 45
+
+
+def test_missing_duration_column_returns_actionable_schema_error(monkeypatch):
+    class BrokenInsert:
+        def insert(self, _payload):
+            return self
+
+        def execute(self):
+            raise RuntimeError("PGRST204: duration_minutes missing from schema cache")
+
+    monkeypatch.setattr(interview_service, "supabase", type(
+        "Client",
+        (),
+        {"table": lambda _self, _name: BrokenInsert()},
+    )())
+
+    with pytest.raises(HTTPException) as error:
+        interview_service.create_session(
+            "user-a",
+            "Technical",
+            "Backend Developer",
+            "Medium",
+        )
+
+    assert error.value.status_code == 503
+    assert "migration" in error.value.detail.lower()
+    assert "PGRST204" not in error.value.detail
 
 
 @pytest.mark.parametrize("operation", ["evaluate", "save", "resume"])

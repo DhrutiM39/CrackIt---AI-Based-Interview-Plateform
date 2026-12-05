@@ -98,6 +98,10 @@ class InterviewAnswerRequest(BaseModel):
     answer_text: str = Field(..., min_length=1, max_length=10000)
 
 
+class InterviewFollowUpRequest(BaseModel):
+    question_id: int
+
+
 class InterviewAnswerResult(BaseModel):
     question_id: int
     answer_id: int
